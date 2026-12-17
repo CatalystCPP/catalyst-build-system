@@ -17,7 +17,7 @@ OPTIONS:
                               the path to install to
 ```
 
-## Description
+## Details
 
 The `install` command copies the built artifacts (executables, libraries) and public headers to a specified installation directory. It organizes them into standard subdirectories (`bin/`, `lib/`, `include/`) within the target path.
 

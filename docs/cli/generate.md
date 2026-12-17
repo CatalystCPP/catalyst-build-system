@@ -18,5 +18,12 @@ OPTIONS:
 ## Examples
 
 ```bash
+# Generate build files for the default common profile
 catalyst generate
+
+# Generate Ninja build files for the debug profile
+catalyst generate --profiles debug --backend ninja
+
+# Generate with feature flag overrides
+catalyst generate --features logging
 ```

@@ -21,7 +21,7 @@ Each log level has a corresponding color to make scanning the console output eas
 
 ## File Output (`.catalyst.log`)
 
-In addition to the console, all log messages—including `DEBUG` level messages regardless of verbose settings are
+In addition to the console, all log messages—including `DEBUG`-level messages regardless of verbose settings—are
 written to an invocation-specific file under `.catalyst.logs/`. `.catalyst.log` is a hard link to the latest invocation's file.
 
 Each call without `CATALYST_MACHINE` starts a new generation. At startup, Catalyst retains the
@@ -40,7 +40,7 @@ This file is structured using JSON lines (JSONL), making it easy to parse and an
 ### Session Events
 
 !!! tip
-    This can be changed by building catalyst with `-f uniform_logs`
+    This can be changed by building Catalyst with `-f uniform_logs`.
 
 A logging session records when it begins and ends using specific events:
 
@@ -51,7 +51,7 @@ A logging session records when it begins and ends using specific events:
 
 #### Uniform Log Events
 
-When built with uniform logs, catalyst will emit the following session markers as debug events:
+When built with `uniform_logs`, Catalyst emits the session markers as standard `DEBUG` entries:
 
 ```json
 {"timestamp":"2025-11-07 07:59:19.735891738","level":"DEBUG","message":"begin session"}
@@ -74,9 +74,9 @@ The structured JSON format ensures that even complex events are safely encapsula
 ### Machine Information
 
 !!! tip
-    This feature can be enabled by building catalyst with `-f log_machine_info`
+    This feature can be enabled by building Catalyst with `-f log_machine_info`.
 
-When built with the `log_machine_info` feature flag, Catalyst will include the system `hostname` and process ID (`pid`) in all JSON output, including session markers and standard log entries:
+When built with the `log_machine_info` feature flag, Catalyst includes the system `hostname` and process ID (`pid`) in all JSON output, including session markers and standard log entries:
 
 ```json
 {"event":"begin_session","timestamp":"2026-04-08 21:10:58.527000000","hostname":"dev-workstation","pid":10425}
@@ -87,7 +87,7 @@ When built with the `log_machine_info` feature flag, Catalyst will include the s
 
 When invoked with `--explain`, Catalyst logs high-resolution build decision logic. Explanation logging operates independently of standard log verbosity.
 
-### Dual Sink Architecture
+### Output Sinks
 
 1. **Terminal (`stderr`):** Real-time streamed messages with bold styling and `[EXPLAIN]` prefix on every line.
 2. **Markdown Report (`catalyst_explain_[timestamp].md`):** A standalone report saved directly into the current working directory, with the timestamp taken from the UTC invocation start time. The file name collision handling uses an exclusive file lock (`<report>.lock`) and auto-increments suffix (e.g. `.1.md`) if another invocation is running or a report already exists.

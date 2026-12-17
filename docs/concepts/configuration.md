@@ -37,36 +37,36 @@ Defines the project's identity, build settings, and directory structure.
 | `name` | String | `name` (built-in); `catalyst init` uses the current directory name | Project name. Must be unique in a workspace. |
 | `type` | String | `BINARY` | Artifact type: `BINARY`, `STATICLIB`, `SHAREDLIB`, `INTERFACE`. |
 | `version` | String | `0.0.1` | Project version string. |
-| `description`| String | ... | Human-readable description. |
-| `author` | String | "" | Project author. Used by the `pack` subcommand. |
-| `maintainer` | String | "" | Project maintainer. Used by the `pack` subcommand. |
-| `vendor` | String | "Catalyst" | Project vendor. Used by the `pack` subcommand. |
-| `license_file` | String | "" | Path to the license file. Used by the `pack` subcommand. |
-| `readme_file` | String | "" | Path to the readme file. Used by the `pack` subcommand. |
+| `description`| String | `""` (`catalyst init` writes a placeholder) | Human-readable description. |
+| `author` | String | `""` | Project author. Used by the `pack` subcommand. |
+| `maintainer` | String | `""` | Project maintainer. Used by the `pack` subcommand. |
+| `vendor` | String | `"Catalyst"` | Project vendor. Used by the `pack` subcommand. |
+| `license_file` | String | `""` | Path to the license file. Used by the `pack` subcommand. |
+| `readme_file` | String | `""` | Path to the readme file. Used by the `pack` subcommand. |
 | `provides` | String | - | Output artifact name pattern (e.g., `*.so`). |
 | `tooling` | Object | - | Formatter/linter, compiler launchers, and doc settings. |
-| `toolchain` | Path | - | Toolchain overrides. |
-| `dirs` | Object | - | Source and build directory configuration. |
+| `toolchain` | Path | - | Path to a [toolchain](toolchains.md) YAML file. |
+| `dirs` | Object | - | Source, include, and build directory configuration. |
 
 
 !!! note
-    Fields like `author`, `maintainer`, `vendor`, `license_file`, and `readme_file` are currently only utilized by the `catalyst pack` subcommand to generate package metadata.
+    Fields like `author`, `maintainer`, `vendor`, `license_file`, and `readme_file` are currently only used by `catalyst pack` to generate package metadata.
 
 ### `manifest.tooling`
 
-| Field | Description | Default |
+| Field | Default | Description |
 |---|---|---|
-| `FMT` | Formatter invoked by `catalyst fmt`. | `clang-format` |
-| `LINTER` | Linter invoked by `catalyst tidy`. | `clang-tidy` |
-| `doc` | `catalyst doc` settings: `engine`, `config`, `out_dir`. | `engine: doxygen`, `config: Doxyfile`, `out_dir: docs/` |
-| `CC_LAUNCHER` | C compiler launcher (e.g., ccache), prepended to the toolchain's C compiler. | "" |
-| `CXX_LAUNCHER`| C++ compiler launcher (e.g., ccache), prepended to the toolchain's C++ compiler. | "" |
+| `FMT` | `clang-format` | Formatter invoked by `catalyst fmt`. |
+| `LINTER` | `clang-tidy` | Linter invoked by `catalyst tidy`. |
+| `doc` | `engine: doxygen`, `config: Doxyfile`, `out_dir: docs/` | Settings for `catalyst doc`: `engine`, `config`, and `out_dir`. |
+| `CC_LAUNCHER` | `""` | C compiler launcher (e.g., `ccache`), prepended to the toolchain's C compiler. |
+| `CXX_LAUNCHER` | `""` | C++ compiler launcher (e.g., `ccache`), prepended to the toolchain's C++ compiler. |
 
 !!! note
 
     `FMT` and `LINTER` name the executables used by the `fmt` and `tidy`
     subcommands; they do not affect builds. The launchers prepend to the toolchain's
-    compiler executables (e.g. `ccache clang++`). `manifest.tooling.doc` (`engine`,
+    compiler executables (e.g., `ccache clang++`). `manifest.tooling.doc` (`engine`,
     `config`, `out_dir`) configures the `doc` subcommand.
 
 ??? warning "Removed in 1.7.0"
@@ -75,7 +75,7 @@ Defines the project's identity, build settings, and directory structure.
     Define compilers, compiler flags, and linker flags in a
     [toolchain](toolchains.md) file instead.
 
-    The replacements are as follows,
+    The replacements are:
 
     1. `CC` -> `compiler.c.executable`
     2. `CXX` -> `compiler.cxx.executable`
@@ -85,16 +85,16 @@ Defines the project's identity, build settings, and directory structure.
 
     Setting any of these keys is now an error.
 
-    To share flags or share a base toolchain
-    configuration across profiles, you can use [Toolchain Inheritance](toolchains.md#toolchain-inheritance-extends).
+    To share flags or a base toolchain
+    configuration across profiles, use [Toolchain Inheritance](toolchains.md#toolchain-inheritance-extends).
 
 ### `manifest.dirs`
 
-| Field | Description | Default |
+| Field | Default | Description |
 |---|---|---|
-| `include` | List of include directories. Accumulates across composed profiles. | `[]` (`catalyst init` writes `[include]`) |
-| `source` | List of source directories. Accumulates across composed profiles. | `[]` (`catalyst init` writes `[src]`) |
-| `build` | Output directory. | `build` |
+| `include` | `[]` (`catalyst init` writes `[include]`) | List of include directories. Accumulates across composed profiles. |
+| `source` | `[]` (`catalyst init` writes `[src]`) | List of source directories. Accumulates across composed profiles. |
+| `build` | `build` | Output directory. |
 
 !!! note
 
@@ -155,19 +155,28 @@ hooks:
 
 See [Hooks](hooks.md) for the full list of available hooks.
 
+---
+
 ## Centralized Configuration
 
-For projects that will be defining multiple profiles, having multiple `catalyst_*.yaml` profile files is cumbersome to
-manage and pollutes the top level of the directory. Instead, these projects can opt to use a `CATALYST.yaml` for
-centralized configuration as such (for brevity, actual contents are omitted):
+For projects with several profiles, keeping separate `catalyst_*.yaml` files can clutter
+the project root. You can combine all profiles into a single `CATALYST.yaml` file instead,
+keyed by profile name:
 
 ```yaml
 common:
-    # what one would expect in a catalyst.yaml
+  # Same schema as catalyst.yaml
 debug:
-    # what one would expect in a catalyst_debug.yaml
+  # Same schema as catalyst_debug.yaml
 release:
-    # what one would expect in a catalyst_release.yaml
+  # Same schema as catalyst_release.yaml
 test:
-    # what one would expect in a catalyst_test.yaml
+  # Same schema as catalyst_test.yaml
 ```
+
+!!! tip "Editor autocompletion & validation"
+    Add the JSON Schema comment at the top of `CATALYST.yaml` (or `catalyst.yaml`) to enable validation and completion in editors with `yaml-language-server`:
+
+    ```yaml
+    # yaml-language-server: $schema=https://raw.githubusercontent.com/CatalystCPP/catalyst-build-system/refs/heads/master/catalyst.schema.json
+    ```

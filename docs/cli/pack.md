@@ -22,31 +22,28 @@ OPTIONS:
   -q,     --silent            Suppress CPack output
 ```
 
-## Usage
-`catalyst pack [OPTIONS]`
+## Generators
 
-## Options
-- `-h, --help`: Print help message
-- `-p, --profiles`: The profiles to compose for packing (default: `common`). This affects which artifacts and configurations get bundled.
-- `-s, --source`: The source path to pack (default: current directory).
-- `-t, --target`: The output directory for the generated package files (default: `build/pack`).
-- `-G, --generators`: Space-separated list of CPack generators to use.
-  - **Supported values:**
-    - `TGZ` (Tar GZip Archive)
-    - `ZIP` (Zip Archive)
-    - `DEB` (Debian Package - *contact comes from `manifest.maintainer`, falling back to `manifest.author`; set one before publishing*)
-    - `RPM` (Red Hat Package Manager)
-    - `NSIS` (Windows Installer)
-    - `WIX` (Windows Installer Toolset)
-    - `DMG` (macOS DragNDrop)
-    - `STGZ` (Self-extracting Tar GZip Archive)
-    - `FREEBSD` (FreeBSD Package)
-    - `APK` (Alpine/Android Package)
-    - `7Z` (7zip Archive)
-    - `TXZ` (XZ compressed Tarball)
-    - `EXTERNAL` (CPack External Generator)
+Supported CPack generators for `-G, --generators`:
+
+| Generator | Format |
+| --- | --- |
+| `TGZ` | Tar GZip archive |
+| `TXZ` | Tar XZ archive |
+| `STGZ` | Self-extracting Tar GZip archive |
+| `ZIP` | Zip archive |
+| `7Z` | 7zip archive |
+| `DEB` | Debian package *(contact comes from `manifest.maintainer`, falling back to `manifest.author`; set one before publishing)* |
+| `RPM` | Red Hat Package Manager |
+| `APK` | Alpine / Android package |
+| `FREEBSD` | FreeBSD package |
+| `DMG` | macOS DragNDrop disk image |
+| `NSIS` | Windows installer (NSIS) |
+| `WIX` | Windows installer (WiX Toolset) |
+| `EXTERNAL` | CPack external generator |
 
 ## Configuration
+
 The `pack` subcommand uses several fields from the `manifest` section of your `catalyst.yaml` to populate package metadata:
 
 - `author`: The project author.
@@ -55,8 +52,10 @@ The `pack` subcommand uses several fields from the `manifest` section of your `c
 - `license_file`: Path to the license file to be included in the package.
 - `readme_file`: Path to the readme file to be included in the package.
 
-## Example
+## Examples
+
 To package a release build into a TGZ archive and a DEB package:
+
 ```bash
 catalyst pack -p release -G TGZ DEB
 ```

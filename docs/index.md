@@ -7,19 +7,20 @@
 
 !!! note inline end
 
-    This documentation refers to binaries built from the HEAD of the master
-    branch of https://github.com/CatalystCPP/catalyst-build-system
+    This documentation refers to binaries built from the `master` branch of
+    [CatalystCPP/catalyst-build-system](https://github.com/CatalystCPP/catalyst-build-system).
 
-Catalyst is a meta build system for C++ that aims to bring the ease of use of
-declarative configuration to the C++ ecosystem. It prioritizes declarative
-configuration, reproducibility, and developer experience.
+Catalyst is a declarative meta-build system for C++ focused on simplicity,
+reproducibility, and developer experience.
 
 ## Key Features
 
-- Declarative Configuration: Define your project with simple YAML files. No more complex CMake scripting.
-- Profile Composition: Mix and match build configurations (e.g., `debug`, `release`, `asan`) easily.
-- Dependency Management: Built-in support for `vcpkg`, Conan 2.x, `git` repositories, local packages, system libraries, and custom command/script resolvers.
-- Reproducible Builds: Designed for determinism and isolation.
+- **Declarative Configuration:** Define targets, toolchains, and build settings in clean YAML files—no complex scripting required.
+- **Profile Composition:** Layer and compose build configurations (e.g., `debug`, `release`, `asan`) left to right without duplicating settings.
+- **Dependency Management:** Built-in support for `vcpkg`, Conan 2.x, `git` repositories, local packages, system libraries, and custom command/script resolvers—with lockfile pinning.
+- **Workspaces & C++20 Modules:** Manage multi-package monorepos with `WORKSPACE.yaml` and compile named C++20 modules with zero extra configuration.
+- **Lifecycle Hooks & Feature Flags:** Automate codegen and workflows with hooks, and map typed feature flags directly to preprocessor macros and conditional source sets.
+- **Reproducible Builds:** Designed for determinism and isolation across machines and CI.
 
 ## Documentation
 
@@ -68,6 +69,4 @@ configuration, reproducibility, and developer experience.
 
 ### Community & Contributing
 - [Contributing Guidelines](CONTRIBUTING.md)
-
----
 

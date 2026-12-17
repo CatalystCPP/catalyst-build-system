@@ -1,5 +1,22 @@
 # catalyst doctor
 
+```
+Diagnose project readiness without building or running hooks.
+
+
+catalyst doctor [OPTIONS]
+
+
+OPTIONS:
+  -h,     --help              Print this help message and exit
+  -p,     --profiles TEXT [[common]]  ... 
+                              Profile composition to inspect.
+  -f,     --features TEXT ... Feature overrides to validate.
+          --backend TEXT      Override the configured build backend.
+          --json              Print a machine-readable diagnostic report.
+          --strict            Fail on warnings as well as errors.
+```
+
 ## Overview
 
 Diagnose the current project's build readiness without fetching dependencies,

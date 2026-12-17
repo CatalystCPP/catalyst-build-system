@@ -29,8 +29,8 @@ and values define the member's configuration.
 
 For each member entry:
 
-- **path** (optional): The relative path to the member's directory from the workspace root. If valid, defaults to the member identifier (key).
-- **profiles** (optional): A list of profiles to apply when loading the member's configuration (e.g., `["common"]`).
+- **`path`** (optional): The relative path to the member's directory from the workspace root. If omitted, defaults to the member identifier (key).
+- **`profiles`** (optional): A list of profiles to apply when loading the member's configuration (e.g., `["common"]`).
 
 ### Example
 

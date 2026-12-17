@@ -62,7 +62,7 @@ Changing a flag value is picked up automatically on the next build (the value is
 ### Build explanations (`--explain`)
 
 The `--explain` flag enables structured diagnostic explanation logging for build planning and execution decisions.
-It runs independently of `-v`/`--verbose`.
+It runs independently of `-V`/`--verbose`.
 
 ```bash
 catalyst build --explain
@@ -101,8 +101,9 @@ In workspace builds or recursive dependency builds, child processes automaticall
 
 #### Security & Privacy Notice
 
-> [!WARNING]
-> While Catalyst strictly limits environment reporting to official `CATALYST_*` variables, explanation reports include detailed filesystem paths, toolchain command lines, and dependency URLs. Review the generated Markdown report before sharing it publicly or attaching it to bug trackers.
+!!! warning
+
+    While Catalyst strictly limits environment reporting to official `CATALYST_*` variables, explanation reports include detailed filesystem paths, toolchain command lines, and dependency URLs. Review the generated Markdown report before sharing it publicly or attaching it to bug trackers.
 
 ## Examples
 

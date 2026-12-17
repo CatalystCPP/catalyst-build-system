@@ -32,8 +32,6 @@ OPTIONS:
   -f,     --force-ide [0]     force emitting IDE config even if one already exists
 ```
 
-`init` never overwrites existing files; any file that already exists is left untouched and a warning is logged.
-
 ## Examples
 
 **Create a basic binary project:**

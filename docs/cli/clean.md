@@ -20,6 +20,12 @@ OPTIONS:
 ## Examples
 
 ```bash
+# Clean the default common build directory
 catalyst clean
+
+# Clean a specific profile composition
 catalyst clean --profiles debug
+
+# Remove intermediate object files only (cob and ninja backends)
+catalyst clean --intermediates
 ```

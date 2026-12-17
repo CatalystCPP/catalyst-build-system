@@ -12,8 +12,8 @@ Catalyst supports four types of hooks:
 
 1. **`command`**: Executes a standard shell command (via `sh -c` or `cmd /c`).
 2. **`script`**: Executes a script file (via `sh -c` or `cmd /c`).
-3. **`catalyst`**: Dispatches a Catalyst subcommand internally. This is preferred for invoking other Catalyst commands (like `test` after a `build`) because it runs in-process (no child process), shares the log, any active `--explain` session, and recursion protection (depth limit of 8). It parses its own arguments and composes its own configuration; the workspace is rediscovered.
-4. **`codegen`**: Executes a command for code generation with optional dependency tracking. When `input` and `output` fields are both specified, the command only runs if any output file is missing or any input file is newer than the oldest output file. This enables incremental builds by skipping generation when outputs are already up-to-date.
+3. **`catalyst`**: Dispatches a Catalyst subcommand in-process without spawning a child process. Preferred for invoking other Catalyst commands (like `test` after a `build`); see [Catalyst Hooks](#catalyst-hooks) below.
+4. **`codegen`**: Runs a code-generation command with optional timestamp-based dependency tracking (`input` / `output`), skipping execution when all outputs are already up to date. See [Codegen Hooks](#codegen-hooks) below.
 
 **Example `catalyst.yaml`:**
 
@@ -174,59 +174,16 @@ These hooks are triggered for every build and provide a way to execute commands 
 
 ### Subcommand Hooks
 
-These hooks are specific to individual Catalyst subcommands, allowing you to customize the behavior of each command.
+These hooks wrap individual Catalyst subcommands, letting you run tasks immediately before or after a specific stage:
 
-#### `generate`
-
-| Hook           | Description                                       |
-| -------------- | ------------------------------------------------- |
-| `pre-generate` | Runs before the build file is generated.  |
-| `post-generate`| Runs after the build file is generated.   |
-
-
-#### `fetch`
-
-| Hook         | Description                                 |
-| ------------ | ------------------------------------------- |
-| `pre-fetch`  | Runs before any dependencies are fetched.   |
-| `post-fetch` | Runs after all dependencies have been fetched.|
-
-
-#### `clean`
-
-| Hook        | Description                              |
-| ----------- | ---------------------------------------- |
-| `pre-clean` | Runs before the project is cleaned.      |
-| `post-clean`| Runs after the project has been cleaned. |
-
-
-#### `run`
-
-| Hook      | Description                           |
-| --------- | ------------------------------------- |
-| `pre-run` | Runs before the target is executed.   |
-| `post-run`| Runs after the target has been executed.|
-
-#### `test`
-
-| Hook       | Description                                |
-| ---------- | ------------------------------------------ |
-| `pre-test` | Runs before the tests are executed.        |
-| `post-test`| Runs after the tests have been executed.   |
-
-#### `bench`
-
-| Hook        | Description                                |
-| ----------- | ------------------------------------------ |
-| `pre-bench` | Runs before the benchmarks are executed.   |
-| `post-bench`| Runs after the benchmarks have been executed.|
-
-
-#### `pack`
-
-| Hook        | Description                                |
-| ----------- | ------------------------------------------ |
-| `pre-pack`  | Runs before the packaging begins.          |
-| `post-pack` | Runs after the packaging has successfully completed.|
+| Subcommand | Pre Hook | Post Hook | When They Run |
+| ---------- | -------- | --------- | ------------- |
+| `generate` | `pre-generate` | `post-generate` | Before / after the build file is generated. |
+| `fetch`    | `pre-fetch`    | `post-fetch`    | Before / after dependencies are fetched. |
+| `clean`    | `pre-clean`    | `post-clean`    | Before / after the project is cleaned. |
+| `run`      | `pre-run`      | `post-run`      | Before / after the target executable runs. |
+| `test`     | `pre-test`     | `post-test`     | Before / after tests are executed. |
+| `bench`    | `pre-bench`    | `post-bench`    | Before / after benchmarks are executed. |
+| `pack`     | `pre-pack`     | `post-pack`     | Before / after packaging completes. |
 
 

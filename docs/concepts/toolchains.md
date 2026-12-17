@@ -234,9 +234,9 @@ For flag fields (e.g. `compiler.c.flags`, `compiler.cxx.flags`, `linker.flags`),
 
 !!! warning
 
-    You should generally pick one of the two composition paradigms per block: either wholesale replacement (`flags`) OR modification (`flags_remove` and `flags_append`).
+    Pick one of the two composition paradigms per block: either wholesale replacement (`flags`) *or* incremental modification (`flags_remove` and `flags_append`).
 
-    If `flags` is specified, it completely replaces the inherited string, making `flags_remove` and `flags_append` in the exact same file largely redundant. (If multiple are used, the evaluation order is: `flags` overwrite, then `flags_remove`, then `flags_append`).
+    Because `flags` completely replaces the inherited string, combining it with `flags_remove` or `flags_append` in the same file is rarely what you want. (If multiple are specified, evaluation runs in order: `flags` overwrite, then `flags_remove`, then `flags_append`.)
 
 ### Path Resolution
 
@@ -246,6 +246,6 @@ the build runs from a different directory. Absolute paths are used verbatim.
 
 ### Validation
 
-- Cycle Detection: If a cycle is detected (e.g. `a.yaml` extends `b.yaml` which extends `a.yaml`, or a file extends itself), it is reported as an error.
-- Missing Base: If the base file cannot be opened, it fails with an error indicating both the target file path and the referring file path.
-- Depth Limit: There is a hard cap limit of 32 parent toolchain files in the inheritance chain to prevent pathological chains.
+- **Cycle Detection:** If a cycle is detected (e.g., `a.yaml` extends `b.yaml` which extends `a.yaml`, or a file extends itself), it is reported as an error.
+- **Missing Base:** If the base file cannot be opened, generation fails with an error naming both the target file path and the referring file path.
+- **Depth Limit:** Inheritance chains are capped at a hard limit of 32 parent toolchain files.

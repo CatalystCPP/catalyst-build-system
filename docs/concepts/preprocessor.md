@@ -23,8 +23,8 @@ Features defined in the `features:` block of your manifest map directly to prepr
 `FF_<project>__<feature>`, where `<project>` is `manifest.name`.
 
 Every declared flag is always defined: a disabled boolean is emitted as `0`, not left undefined.
-This means a typo in `#if FF_my_app__loging` is a hard always-false rather than a silent one,
-and compiling with `-Wundef` will flag the misspelling.
+Because every valid flag is defined, compiling with `-Wundef` catches typos like
+`#if FF_my_app__loging` as an undefined macro instead of silently evaluating them as false.
 
 ### Boolean Flags
 
@@ -90,6 +90,9 @@ emitted per member so comparisons read well:
 #define FF_cob__log_level__info  2
 #define FF_cob__log_level__debug 3
 ```
+
+Usage:
+
 ```cpp
 #if FF_cob__log_level >= FF_cob__log_level__info
     // verbose logging compiled in

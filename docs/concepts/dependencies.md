@@ -45,11 +45,16 @@ Uses `vcpkg` to satisfy the dependency.
   triplet: x64-linux
 ```
 
+Catalyst uses vcpkg manifest mode and installs packages beneath the composed
+profile's generated build tree (`<build-dir>/vcpkg_installed`). The generated
+manifest records the current vcpkg registry commit as its builtin baseline and
+uses overrides for every exact version declared by the project or lockfile.
+
 #### Transitive dependencies
 
 vcpkg packages each dependency as its own port, so a single library can rely on
 several others installed alongside it (for example, `ryml` depends on `c4core`).
-By default Catalyst discovers and links these automatically by reading vcpkg's
+By default, Catalyst discovers and links these automatically by reading vcpkg's
 profile-local installed-package database (`<build-dir>/vcpkg_installed/vcpkg/status`), so you only
 need to declare the packages you use directly:
 
@@ -63,13 +68,8 @@ need to declare the packages you use directly:
 Build-time helper ports (such as `vcpkg-cmake`) are skipped because they ship no
 link or include artifacts, and packages are emitted in a valid static-link order
 (a package always precedes the packages it depends on). Set `transitive: false`
-on a dependency to opt out and link only that package — useful if you prefer to
+on a dependency to opt out and link only that package—useful if you prefer to
 pin every transitive package explicitly.
-
-Catalyst uses vcpkg manifest mode and installs packages beneath the composed
-profile's generated build tree (`<build-dir>/vcpkg_installed`). The generated
-manifest records the current vcpkg registry commit as its builtin baseline and
-uses overrides for every exact version declared by the project or lockfile.
 
 ### 3. `local`
 Builds a dependency found on the local filesystem.
@@ -156,8 +156,7 @@ no recognizable `-I`/`-L`/`-l` tokens is treated as "dependency not found". It r
 
 ## Adding Dependencies via CLI
 
-
-You can use the [`catalyst add`](../cli/add.md) command to append dependencies to your configuration without editing YAML manually.
+You can use [`catalyst add`](../cli/add.md) to append dependencies to your configuration without editing YAML manually.
 
 ```bash
 catalyst add git https://github.com/fmtlib/fmt.git -v 10.0.0

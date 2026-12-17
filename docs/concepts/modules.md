@@ -41,8 +41,8 @@ ninja -C build/common -f build.ninja
 
 - A **Clang** toolchain, with `-std=c++20` (or later) in the toolchain's
   `compiler.cxx.flags`. Catalyst does not inject the standard flag.
-- **`clang-scan-deps`** on `PATH` but only if your source set actually
-  contains a module interface unit. Projects without modules never invoke the
+- **`clang-scan-deps`** on `PATH` (only required if your source set actually
+  contains a module interface unit). Projects without modules never invoke the
   scanner, and their generated build files are unchanged.
 
 ## Recognized Extensions

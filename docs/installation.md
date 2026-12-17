@@ -4,111 +4,101 @@
 
 ### Build Executor
 
-Based on your build backend, catalyst will want one of the following:
+Depending on your configured build backend, Catalyst uses one of the following:
 
-- Catalyst Orchestrated Builder (`cob`) (preferred)
+- **Catalyst Orchestrated Builder (`cob`)** *(preferred)*
     - No installation required: Catalyst ships with an embedded `cob` binary that is
-    automatically extracted to `~/.catalyst/bin/`
-    (or `%USERPROFILE%\.catalyst\bin\` on Windows) the first time a
-    `cob`-backed build runs. If `$HOME`/`$USERPROFILE` are unavailable, installation
-    falls back to a temporary directory.
-    - To install `cob` yourself instead, see the [GitHub](https://github.com/CatalystCPP/catalyst-orchestrated-builder)
-- `ninja`
-    - Available on most package managers
-- or `make`
-    - Available on most package managers
+      automatically extracted to `~/.catalyst/bin/` (or `%USERPROFILE%\.catalyst\bin\`
+      on Windows) the first time a `cob`-backed build runs. If `$HOME` / `$USERPROFILE`
+      is unavailable, extraction falls back to a temporary directory.
+    - To install `cob` yourself instead, see the [cob repository on GitHub](https://github.com/CatalystCPP/catalyst-orchestrated-builder).
+- **`ninja`** — available on most package managers.
+- **`make`** — available on most package managers.
 
 
 ### C++ Compiler
 
-Out of the box Catalyst works with any gnu-compatible compiler, namely
-`gcc`, `g++`, `clang`, and `clang++`.
+Out of the box, Catalyst works with any GNU-compatible compiler (`gcc`, `g++`, `clang`, and `clang++`).
 
-Catalyst can be made to work with other compilers via [Toolchain Definitions](concepts/toolchains.md). An example
-MSVC toolchain definition is provided in the [Toolchains](concepts/toolchains.md#example) docs.
+Other compilers are supported via [Toolchain Definitions](concepts/toolchains.md). An example
+MSVC toolchain definition is provided in the [Toolchains](concepts/toolchains.md#example) guide.
 
 ### Dependency Managers
 
-- Catalyst depends on the following programs for dependency management
-    - `git`
-        - Available on most package managers.
-    - `vcpkg`
-        - Follow the [Windows](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started?pivots=shell-powershell) or [UNIX](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started?pivots=shell-bash) instructions.
-    - `pkg-config`
-        - Available on most package managers.
-    - `conan` (Conan 2.x)
-        - Used for `source: conan` dependencies. Catalyst warns if it is not installed or not in `PATH`.
+Install only the tools needed for the dependency sources your project uses:
+
+- **`git`** — available on most package managers.
+- **`vcpkg`** — follow the [Windows](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started?pivots=shell-powershell) or [UNIX](https://learn.microsoft.com/en-us/vcpkg/get_started/get-started?pivots=shell-bash) setup instructions.
+- **`pkg-config`** — available on most package managers.
+- **`conan` (Conan 2.x)** — used for `source: conan` dependencies. Catalyst warns if it is not installed or not on `PATH`.
 
 ### Optional Tools
 
-- Catalyst relies on external tools for certain subcommands:
-    - `doxygen` (or `clang-doc` / `jocasta`)
-        - Required for the `catalyst doc` subcommand. Available on most package managers.
-    - `clang-format`
-        - Required for the `catalyst fmt` subcommand. Available on most package managers.
-    - `clang-tidy`
-        - Required for the `catalyst tidy` subcommand. Available on most package managers.
-    - `cpack` (distributed with `cmake`)
-        - Required for the `catalyst pack` subcommand. Available on most package managers.
+Certain subcommands rely on external tools (all available on most package managers):
+
+- **`doxygen`** (or `clang-doc` / `jocasta`) — required for `catalyst doc`.
+- **`clang-format`** — required for `catalyst fmt`.
+- **`clang-tidy`** — required for `catalyst tidy`.
+- **`cpack`** (distributed with `cmake`) — required for `catalyst pack`.
 
 ## Installation
 
-After fetching all prerequisites, download and install the relevant package from
+After installing the prerequisites you need, download and install the package for your platform from
 the [latest GitHub release](https://github.com/CatalystCPP/catalyst-build-system/releases/latest).
 
 !!! tip
 
-    - If an install fails, please open an issue with the error message
-    - If your preferred format is not available, please open an issue requesting that it be provided.
+    - If an install fails, please open an issue with the error message.
+    - If your preferred package format is not available, please open an issue requesting it.
 
 !!! note
 
-    The package names might be different based on the version you are installing.
+    Package filenames may vary depending on the version you are installing.
 
 ### Building from Source
 
 1.  **Clone the repository:**
 
-```bash
-git clone https://github.com/CatalystCPP/catalyst-build-system.git
-cd catalyst-build-system
-```
+    ```bash
+    git clone https://github.com/CatalystCPP/catalyst-build-system.git
+    cd catalyst-build-system
+    ```
 
 2.  **Build the bootstrap version using CMake:**
 
-The `1.0.0` tag is the oldest release that still ships a CMake build:
+    The `1.0.0` tag is the last release that ships a CMake build:
 
-```bash
-git checkout tags/1.0.0
-cmake -B build-bootstrap -S . -DCMAKE_BUILD_TYPE=Release
-cmake --build build-bootstrap --config Release
-```
+    ```bash
+    git checkout tags/1.0.0
+    cmake -B build-bootstrap -S . -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-bootstrap --config Release
+    ```
 
 3.  **Build Catalyst:**
 
-Catalyst 2.1.0 requires `min_ver: 1.8.0`, so the bootstrap cannot build the default branch directly. Build the `v1.8.0` tag first, then build the default branch with that binary:
+    Catalyst 2.1.0 requires `min_ver: 1.8.0`, so the bootstrap binary cannot build `master` directly. Build the `v1.8.0` tag first, then build `master` with that binary:
 
-```bash
-git checkout tags/v1.8.0
-./build-bootstrap/catalyst build
-cp build/common/catalyst build-bootstrap/catalyst-1.8.0
-git checkout master
-./build-bootstrap/catalyst-1.8.0 build
-```
+    ```bash
+    git checkout tags/v1.8.0
+    ./build-bootstrap/catalyst build
+    cp build/common/catalyst build-bootstrap/catalyst-1.8.0
+    git checkout master
+    ./build-bootstrap/catalyst-1.8.0 build
+    ```
 
-Alternatively, if Catalyst 1.8.0 or later is already installed, skip step 2 and the `v1.8.0` build, and run `catalyst build` on `master`.
+    Alternatively, if Catalyst 1.8.0 or later is already installed, skip steps 2 and 3 and run `catalyst build` directly on `master`.
 
-4.  **Verify:**
+4.  **Verify the built binary:**
 
-The build artifact is at `./build/common/catalyst`. The build directory is split by profile, and the `common` profile writes to `build/common/`.
+    The build artifact is written to `./build/common/catalyst` (each profile composition gets its own directory under `build/`):
 
-```bash
-./build/common/catalyst -v
-```
+    ```bash
+    ./build/common/catalyst -v
+    ```
 
 ## Verifying Installation
 
-Run the following command to verify that Catalyst is installed correctly:
+Run the following command to verify that Catalyst is installed and on your `PATH`:
 
 ```bash
 catalyst -v # should be 2.1.0 or later
@@ -116,4 +106,4 @@ catalyst -v # should be 2.1.0 or later
 
 ## Next Steps
 
-- [**Get Started**](getting_started.md).
+- [Getting Started Guide](getting_started.md)

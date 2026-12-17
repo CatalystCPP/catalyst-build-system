@@ -28,3 +28,8 @@ It then iterates through each discovered profile, parses its `features` configur
 ```bash
 catalyst feature-ls
 ```
+
+**Include negated (`no-<feature>`) forms:**
+```bash
+catalyst feature-ls --inverse
+```
