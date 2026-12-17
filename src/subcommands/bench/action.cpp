@@ -16,6 +16,7 @@
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/toolchain.hpp"
 #include "catalyst/utils/yaml/configuration.hpp"
+#include "catalyst/utils/yaml/ryml_utils.hpp"
 
 namespace fs = std::filesystem;
 
@@ -92,6 +93,21 @@ void warnIfStale(const fs::path &exe_path,
         catalyst::logger.warn("Benchmark executable may be stale. Consider rebuilding before benchmarking.");
     }
 }
+
+bool hasProfile(const fs::path &dir, std::string_view profile_name) {
+    const fs::path centralized = dir / "CATALYST.yaml";
+    if (fs::exists(centralized)) {
+        if (auto tree = catalyst::utils::yaml::loadFile(centralized)) {
+            const ryml::ConstNodeRef root = tree->crootref();
+            if (root.is_map() && catalyst::utils::yaml::child(root, profile_name).readable()) {
+                return true;
+            }
+        }
+    }
+    const std::string filename =
+        profile_name == "common" ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile_name);
+    return fs::exists(dir / filename);
+}
 } // namespace
 
 Result<void> action(const Parse &args) {
@@ -110,8 +126,15 @@ Result<void> action(const Parse &args) {
             catalyst::logger.info("Running benchmarks for all workspace members.");
             bool any_failed = false;
             std::string failed_members;
+            std::size_t benched_count = 0;
 
             for (const auto &[name, member] : args.workspace->getMembers()) {
+                if (!hasProfile(member.path, "bench")) {
+                    catalyst::logger.info("Skipping workspace member '{}': no 'bench' profile defined.", name);
+                    continue;
+                }
+
+                ++benched_count;
                 catalyst::logger.info("Benchmarking member: {}", name);
                 fs::current_path(member.path);
 
@@ -128,6 +151,9 @@ Result<void> action(const Parse &args) {
             if (any_failed) {
                 return std::unexpected("Benchmarks failed for members: " + failed_members);
             }
+            if (benched_count == 0) {
+                catalyst::logger.warn("No workspace members define a 'bench' profile; no benchmarks were run.");
+            }
             return {};
         }
     }
@@ -137,7 +163,7 @@ Result<void> action(const Parse &args) {
     catalyst::logger.debug("Composing profiles.");
     auto res = generate::profileComposition(profiles);
     if (!res) {
-        return std::unexpected(std::format("Faield to compose profiles: {}", res.error()));
+        return std::unexpected(std::format("Failed to compose profiles: {}", res.error()));
     }
     const utils::yaml::Configuration &profile_comp = res.value();
 
@@ -207,16 +233,16 @@ Result<void> action(const Parse &args) {
     exec_args.push_back(exe_path.string());
     exec_args.insert(exec_args.end(), args.params.begin(), args.params.end());
 
-    if (!args.rebuild) {
-        catalyst::logger.debug("Rebuild not requested, checking for staleness.");
+    if (args.no_build) {
+        catalyst::logger.debug("Skipping build (--no-build), checking for staleness.");
         warnIfStale(exe_path, profile_comp, profiles);
     } else {
-        catalyst::logger.debug("Rebuild requested, skipping staleness check.");
+        catalyst::logger.debug("Building bench target before execution (rebuild={}).", args.rebuild);
         if (auto build_res = catalyst::build::action({
-                .regen = false,
-                .force_rebuild = false,
+                .regen = args.rebuild,
+                .force_rebuild = args.rebuild,
                 .force_refetch = false,
-                .workspace_build = args.workspace.has_value(),
+                .workspace_build = false,
                 .watch = false,
                 .explain = false,
                 .package = "",
@@ -228,8 +254,12 @@ Result<void> action(const Parse &args) {
                 .cli_options = {},
             });
             !build_res) {
-            return build_res;
+            return std::unexpected(std::format("Failed to build bench target: {}", build_res.error()));
         }
+    }
+
+    if (!fs::exists(exe_path)) {
+        return std::unexpected(std::format("Bench executable not found at '{}'; build it first.", exe_path.string()));
     }
 
     if (int res = catalyst::processExec(std::move(exec_args), std::nullopt, exec_env).value().get(); res) {

@@ -37,6 +37,11 @@ auto passthroughSeparator(int argc, char **argv) -> std::optional<int> {
 void setupCli(catalyst::CliContext &ctx) {
     using std::tie;
 
+    // Catalyst dispatches at most one subcommand per invocation; capping subcommands at 1
+    // prevents multi-value options (like `-p asan test`) from treating a profile name that
+    // happens to match a sibling subcommand as a second subcommand.
+    ctx.app.require_subcommand(0, 1);
+
     tie(ctx.add_subc, ctx.add_res) = catalyst::add::parse(ctx.app);
     tie(ctx.build_subc, ctx.build_res) = catalyst::build::parse(ctx.app);
     tie(ctx.clean_subc, ctx.clean_res) = catalyst::clean::parse(ctx.app);

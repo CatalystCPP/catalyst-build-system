@@ -48,6 +48,11 @@ template <> Result<void> DerivedWriter<TargetType::Ninja>::addVariable(std::stri
                 case '"':
                     result.append("\\\"");
                     break;
+#ifndef _WIN32
+                case '\\':
+                    result.append("\\\\");
+                    break;
+#endif
                 default:
                     result.push_back(c);
                     break;

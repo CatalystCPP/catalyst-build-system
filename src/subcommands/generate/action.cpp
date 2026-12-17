@@ -1,9 +1,11 @@
 #include <sys/wait.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <expected>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <optional>
 #include <stdexcept>
@@ -275,11 +277,10 @@ Result<std::vector<std::string>> intermediateTargets(catalyst::generate::buildwr
                 const std::string bmi = modules::bmiPath(info.provides, tc);
                 extra_args.push_back(std::format("-fmodule-output={}", bmi));
                 if (catalyst::logger.explainEnabled()) {
-                    catalyst::logger.explain(
-                        "Source '{}' provides module interface '{}'; output BMI: '{}'.",
-                        fs::absolute(src).string(),
-                        info.provides,
-                        fs::absolute(bmi).string());
+                    catalyst::logger.explain("Source '{}' provides module interface '{}'; output BMI: '{}'.",
+                                             fs::absolute(src).string(),
+                                             info.provides,
+                                             fs::absolute(bmi).string());
                 }
             }
             for (const auto &req : info.required) {
@@ -292,12 +293,11 @@ Result<std::vector<std::string>> intermediateTargets(catalyst::generate::buildwr
                 extra_args.push_back(std::format("-fmodule-file={}={}", req, bmi));
                 implicit_deps.push_back(objectFilePath(provider->second, current_dir, tc));
                 if (catalyst::logger.explainEnabled()) {
-                    catalyst::logger.explain(
-                        "Source '{}' requires module '{}' provided by '{}' (BMI: '{}').",
-                        fs::absolute(src).string(),
-                        req,
-                        fs::absolute(provider->second).string(),
-                        fs::absolute(bmi).string());
+                    catalyst::logger.explain("Source '{}' requires module '{}' provided by '{}' (BMI: '{}').",
+                                             fs::absolute(src).string(),
+                                             req,
+                                             fs::absolute(provider->second).string(),
+                                             fs::absolute(bmi).string());
                 }
             }
         }
@@ -439,10 +439,10 @@ Result<GeneratedVariables> writeVariables(const catalyst::utils::yaml::Configura
     }
 
     if (catalyst::logger.explainEnabled()) {
-        catalyst::logger.explain(
-            "Built-in preprocessor definitions: CATALYST_BUILD_SYS=1, CATALYST_PROJ_NAME=\"{}\", CATALYST_PROJ_VER=\"{}\".",
-            config.getString("manifest.name").value_or("name"),
-            config.getString("manifest.version").value_or("0.0.0"));
+        catalyst::logger.explain("Built-in preprocessor definitions: CATALYST_BUILD_SYS=1, CATALYST_PROJ_NAME=\"{}\", "
+                                 "CATALYST_PROJ_VER=\"{}\".",
+                                 config.getString("manifest.name").value_or("name"),
+                                 config.getString("manifest.version").value_or("0.0.0"));
         catalyst::logger.explain("Include directory search order: [{}].", inc_dirs);
         for (const auto &[name, value] : definitions) {
             catalyst::logger.explain("Emitting preprocessor definition: {}={}.", name, value);
@@ -535,11 +535,11 @@ void featureFilter(std::unordered_set<fs::path> &source_set, const std::vector<F
             fs::path abs_file = fs::absolute(file);
             files_to_remove.insert(abs_file);
             if (catalyst::logger.explainEnabled()) {
-                catalyst::logger.explain(
-                    "Excluding feature-gated file '{}' because controlling feature '{}' is disabled (effective value '{}').",
-                    abs_file.string(),
-                    ff.name,
-                    ff.resolved_val);
+                catalyst::logger.explain("Excluding feature-gated file '{}' because controlling feature '{}' is "
+                                         "disabled (effective value '{}').",
+                                         abs_file.string(),
+                                         ff.name,
+                                         ff.resolved_val);
             }
         }
     }
@@ -549,21 +549,62 @@ void featureFilter(std::unordered_set<fs::path> &source_set, const std::vector<F
         source_set.erase(file);
     }
 }
+std::string sanitizeMacroIdent(std::string_view input) {
+    std::string out;
+    out.reserve(input.size());
+    for (const unsigned char c : input) {
+        if (std::isalnum(c) != 0 || c == '_') {
+            out.push_back(static_cast<char>(c));
+        } else {
+            out.push_back('_');
+        }
+    }
+    return out;
+}
+
+std::string formatStringMacroValue(std::string_view raw) {
+    // Encode spaces, quotes, and shell/build-system metacharacters as fixed 3-digit C/C++
+    // octal escapes so the -D flag stays a single whitespace-free token across cob, ninja,
+    // gmake, and POSIX shells while evaluating to the exact original string literal.
+    std::string out;
+    out.reserve(raw.size() + 2);
+    out.push_back('"');
+    for (const unsigned char c : raw) {
+        if (c == '\\') {
+            out.append("\\\\");
+        } else if (c == '\n') {
+            out.append("\\n");
+        } else if (c == '\r') {
+            out.append("\\r");
+        } else if (c == '\t') {
+            out.append("\\t");
+        } else if (c < 0x20 || c >= 0x7f || c == ' ' || c == '"' || c == '\'' || c == '$' || c == '`' || c == ';'
+                   || c == '&' || c == '|' || c == '<' || c == '>' || c == '(' || c == ')' || c == '*' || c == '?'
+                   || c == '[' || c == ']' || c == '#' || c == '~' || c == '!') {
+            out.append(std::format("\\{:03o}", static_cast<unsigned int>(c)));
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    out.push_back('"');
+    return out;
+}
 } // namespace
 
 FeatureDefinitions featureDefinitions(std::string_view project, std::span<const FeatureFlag> features) {
     FeatureDefinitions definitions;
+    const std::string sanitized_project = sanitizeMacroIdent(project);
     for (const auto &feature : features) {
-        const auto name = std::format("FF_{}__{}", project, feature.name);
+        const auto name = std::format("FF_{}__{}", sanitized_project, sanitizeMacroIdent(feature.name));
         if (feature.type == "bool") {
             definitions[name] = feature.resolved_val == "true" ? "1" : "0";
         } else if (feature.type == "enum") {
             const auto active = std::ranges::find(feature.enum_values, feature.resolved_val);
             definitions[name] = std::to_string(std::distance(feature.enum_values.begin(), active));
             for (size_t i = 0; i < feature.enum_values.size(); ++i)
-                definitions[name + "__" + feature.enum_values[i]] = std::to_string(i);
+                definitions[name + "__" + sanitizeMacroIdent(feature.enum_values[i])] = std::to_string(i);
         } else if (feature.type == "string") {
-            definitions[name] = "\"" + feature.resolved_val + "\"";
+            definitions[name] = formatStringMacroValue(feature.resolved_val);
         } else {
             definitions[name] = feature.resolved_val;
         }
@@ -591,6 +632,7 @@ Result<std::vector<FeatureFlag>> resolveFeatureFlags(const utils::yaml::Configur
 
     // Parse CLI overrides first
     std::unordered_map<std::string, std::string> overrides;
+    std::vector<std::string> override_order;
     for (const auto &arg : enabled_features) {
         size_t eq_pos = arg.find('=');
         if (eq_pos != std::string::npos) {
@@ -599,23 +641,33 @@ Result<std::vector<FeatureFlag>> resolveFeatureFlags(const utils::yaml::Configur
             if (name.empty()) {
                 return std::unexpected("Invalid CLI override format (empty feature name): '" + arg + "'");
             }
+            if (!overrides.contains(name))
+                override_order.push_back(name);
             overrides[name] = value;
         } else if (arg.starts_with("no-")) {
             std::string name = arg.substr(3);
             if (name.empty()) {
                 return std::unexpected("Invalid CLI override format: '" + arg + "'");
             }
+            if (!overrides.contains(name))
+                override_order.push_back(name);
             overrides[name] = "false";
         } else {
             if (arg.empty()) {
                 return std::unexpected("Invalid CLI override format: empty string");
             }
+            if (!overrides.contains(arg))
+                override_order.push_back(arg);
             overrides[arg] = "true";
         }
     }
 
     ryml::ConstNodeRef features_node = yaml::child(config.rootRef(), "features");
     if (!features_node.readable() || !features_node.is_map()) {
+        if (!override_order.empty()) {
+            return std::unexpected(std::format(
+                "Unknown feature '{}': no features are declared in the active configuration.", override_order.front()));
+        }
         return resolved;
     }
 
@@ -773,11 +825,25 @@ Result<std::vector<FeatureFlag>> resolveFeatureFlags(const utils::yaml::Configur
         resolved.push_back(std::move(ff));
     }
 
-    if (catalyst::logger.explainEnabled()) {
-        for (const auto &[name, val] : overrides) {
-            if (!features_node.readable() || !catalyst::utils::yaml::child(features_node, name).readable()) {
-                catalyst::logger.explain("CLI override provided for undeclared feature '{}'='{}'.", name, val);
+    for (const auto &name : override_order) {
+        if (!catalyst::utils::yaml::child(features_node, name).readable()) {
+            std::vector<std::string> available;
+            available.reserve(resolved.size());
+            for (const auto &ff : resolved) {
+                available.push_back(ff.name);
             }
+            std::ranges::sort(available);
+            if (available.empty()) {
+                return std::unexpected(
+                    std::format("Unknown feature '{}': no features are declared in the active configuration.", name));
+            }
+            std::string available_list;
+            for (size_t i = 0; i < available.size(); ++i) {
+                if (i > 0)
+                    available_list += ", ";
+                available_list += available[i];
+            }
+            return std::unexpected(std::format("Unknown feature '{}'. Available features: {}.", name, available_list));
         }
     }
 

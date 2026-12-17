@@ -165,8 +165,7 @@ TEST_CASE("Profile composition: scalar override, sequence append, dependency app
     CHECK(yaml::asString(yaml::child(deps[1], "name")) == "zlib");
 }
 
-TEST_CASE("Profile composition: vcpkg transitive booleans survive dependency composition",
-          "[yaml][characterization]") {
+TEST_CASE("Profile composition: vcpkg transitive booleans survive dependency composition", "[yaml][characterization]") {
     TempDir dir{"catalyst_char_vcpkg_transitive"};
     writeFile(dir.path / "CATALYST.yaml",
               R"(common:
@@ -533,6 +532,79 @@ TEST_CASE("resolveFeatureFlags parses and validates feature flags", "[features][
         auto res = catalyst::generate::resolveFeatureFlags(config, {"no-flush_threshold"});
         CHECK_FALSE(res.has_value());
     }
+
+    SECTION("rejects unknown or misspelled feature overrides") {
+        Configuration config({"common"}, dir.path);
+        auto res = catalyst::generate::resolveFeatureFlags(config, {"simple_bol"});
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().find("Unknown feature 'simple_bol'") != std::string::npos);
+        CHECK(res.error().find("simple_bool") != std::string::npos);
+    }
+
+    SECTION("rejects feature overrides when no features are declared") {
+        TempDir no_feat_dir{"catalyst_char_no_features"};
+        writeFile(no_feat_dir.path / "CATALYST.yaml", R"(common:
+  manifest:
+    name: plainproj
+    type: BINARY
+    version: 1.0.0
+    dirs:
+      include: [include]
+      source: [src]
+      build: build
+)");
+        Configuration config({"common"}, no_feat_dir.path);
+        auto res = catalyst::generate::resolveFeatureFlags(config, {"bogus_flag"});
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().find("Unknown feature 'bogus_flag'") != std::string::npos);
+        CHECK(res.error().find("no features are declared") != std::string::npos);
+    }
+}
+
+TEST_CASE("featureDefinitions sanitizes identifiers and escapes string values", "[features][generate]") {
+    using catalyst::generate::FeatureFlag;
+    std::vector<FeatureFlag> flags;
+    flags.push_back(FeatureFlag{
+        .name = "json-output",
+        .type = "bool",
+        .default_val = "true",
+        .resolved_val = "true",
+        .is_enabled = true,
+    });
+    flags.push_back(FeatureFlag{
+        .name = "build_tag",
+        .type = "string",
+        .default_val = "dev build",
+        .resolved_val = "dev build \"v1\" $0",
+        .is_enabled = true,
+    });
+    flags.push_back(FeatureFlag{
+        .name = "mode",
+        .type = "enum",
+        .default_val = "fast-mode",
+        .resolved_val = "fast-mode",
+        .enum_values = {"safe-mode", "fast-mode"},
+        .is_enabled = true,
+    });
+
+    const auto defs = catalyst::generate::featureDefinitions("logstat-tests", flags);
+    REQUIRE(defs.contains("FF_logstat_tests__json_output"));
+    CHECK(defs.at("FF_logstat_tests__json_output") == "1");
+
+    REQUIRE(defs.contains("FF_logstat_tests__mode"));
+    CHECK(defs.at("FF_logstat_tests__mode") == "1");
+    REQUIRE(defs.contains("FF_logstat_tests__mode__safe_mode"));
+    CHECK(defs.at("FF_logstat_tests__mode__safe_mode") == "0");
+    REQUIRE(defs.contains("FF_logstat_tests__mode__fast_mode"));
+    CHECK(defs.at("FF_logstat_tests__mode__fast_mode") == "1");
+
+    REQUIRE(defs.contains("FF_logstat_tests__build_tag"));
+    const std::string &tag = defs.at("FF_logstat_tests__build_tag");
+    CHECK(tag.front() == '"');
+    CHECK(tag.back() == '"');
+    CHECK(tag.find(' ') == std::string::npos);
+    CHECK(tag.find('$') == std::string::npos);
+    CHECK(tag == R"("dev\040build\040\042v1\042\040\0440")");
 }
 
 TEST_CASE("Profile composition: dependencies override by name without duplicate entries", "[yaml][characterization]") {
@@ -587,4 +659,3 @@ macos:
     CHECK(result_deps[1] == std::pair<std::string, std::string>{"reproc", "arm64-osx"});
     CHECK(result_deps[2] == std::pair<std::string, std::string>{"catch2", "arm64-osx"});
 }
-

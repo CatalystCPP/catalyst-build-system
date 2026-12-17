@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "catalyst/dir_guard.hpp"
 #include "catalyst/hooks.hpp"
 #include "catalyst/process_exec.hpp"
 #include "catalyst/subcommands/generate.hpp"
@@ -28,10 +29,73 @@ std::string commandStr(const fs::path &executable, const std::vector<std::string
     }
     return command;
 }
+std::string formatWorkspaceMembers(const Workspace &ws) {
+    std::vector<std::string> names;
+    names.reserve(ws.getMembers().size());
+    for (const auto &[name, member] : ws.getMembers()) {
+        names.push_back(name);
+    }
+    std::ranges::sort(names);
+    std::string out;
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        if (i > 0) {
+            out += ", ";
+        }
+        out += names[i];
+    }
+    return out;
+}
 } // namespace
 
-Result<void> action(const Parse &args) {
+Result<int> action(const Parse &args) {
     catalyst::logger.debug("Run subcommand invoked.");
+
+    if (!args.package.empty()) {
+        if (!args.workspace) {
+            return std::unexpected("Option '-P/--package' can only be used inside a Catalyst workspace.");
+        }
+        std::optional<WorkspaceMember> target;
+        if (auto it = args.workspace->getMembers().find(args.package); it != args.workspace->getMembers().end()) {
+            target = it->second;
+        } else {
+            target = args.workspace->findPackage(args.package);
+        }
+        if (!target) {
+            const std::string members = formatWorkspaceMembers(*args.workspace);
+            return std::unexpected(
+                members.empty()
+                    ? std::format("Workspace member '{}' not found (WORKSPACE.yaml defines no members).", args.package)
+                    : std::format(
+                          "Workspace member '{}' not found. Available workspace members: {}.", args.package, members));
+        }
+
+        const DirectoryChangeGuard guard(target->path);
+        Parse member_args = args;
+        member_args.package.clear();
+        member_args.workspace = std::nullopt;
+        return action(member_args);
+    }
+
+    if (args.workspace) {
+        bool is_root = false;
+        try {
+            is_root = fs::equivalent(args.workspace->getRoot(), fs::current_path());
+        } catch (...) {
+            std::ignore;
+        }
+        if (is_root && !fs::exists("catalyst.yaml") && !fs::exists("CATALYST.yaml")) {
+            const std::string members = formatWorkspaceMembers(*args.workspace);
+            if (members.empty()) {
+                return std::unexpected(
+                    "Cannot run from workspace root: WORKSPACE.yaml defines no members and no catalyst.yaml exists.");
+            }
+            return std::unexpected(std::format(
+                "Cannot run directly from workspace root without specifying a package. "
+                "Available workspace members: {}. Use 'catalyst run -P <member>' or run from a member directory.",
+                members));
+        }
+    }
+
     const std::vector<std::string> &profiles = args.profiles;
 
     catalyst::logger.debug("Composing profiles.");
@@ -43,7 +107,7 @@ Result<void> action(const Parse &args) {
 
     catalyst::logger.debug("Running pre-run hooks.");
     if (Result<void> hook_res = hooks::preRun(profile_comp); !hook_res) {
-        return hook_res;
+        return std::unexpected(hook_res.error());
     }
 
     std::string exe;
@@ -111,18 +175,24 @@ Result<void> action(const Parse &args) {
     if (!args.params.empty())
         exec_args.insert(exec_args.end(), args.params.begin(), args.params.end());
 
-    if (int res = catalyst::processExec(std::move(exec_args), std::nullopt, exec_env).value().get(); res) {
-        return std::unexpected(
-            std::format("Target executable: {} exited with failure code: {}", exe_path.string(), res));
+    if (!fs::exists(exe_path)) {
+        return std::unexpected(std::format("Target executable not found at '{}'; build it first with 'catalyst build'.",
+                                           exe_path.string()));
+    }
+
+    if (int exit_code = catalyst::processExec(std::move(exec_args), std::nullopt, exec_env).value().get();
+        exit_code != 0) {
+        catalyst::logger.debug("Target executable: {} exited with code: {}", exe_path.string(), exit_code);
+        return exit_code;
     }
 
     catalyst::logger.debug("Running post-run hooks.");
     if (Result<void> res = hooks::postRun(profile_comp); !res) {
-        return res;
+        return std::unexpected(res.error());
     }
 
     catalyst::logger.debug("Run subcommand finished successfully.");
-    return {};
+    return 0;
 }
 
 } // namespace catalyst::run

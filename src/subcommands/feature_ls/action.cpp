@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <expected>
 #include <filesystem>
+#include <map>
 #include <optional>
 #include <print>
 #include <string>
@@ -32,15 +33,28 @@ catalyst::Result<void> catalyst::feature_ls::action([[maybe_unused]] const Parse
     addIndividualProfiles(profiles);
     filterUnique(profiles);
 
-    std::vector<std::string> all_features;
+    std::map<std::string, bool> all_features;
     for (const auto &profile_name : profiles) {
         try {
             catalyst::utils::yaml::Configuration config({profile_name});
             ryml::ConstNodeRef features = catalyst::utils::yaml::child(config.rootRef(), "features");
             if (features.readable() && features.is_map()) {
                 for (ryml::ConstNodeRef feature : features.children()) {
-                    if (feature.has_key())
-                        all_features.emplace_back(feature.key().str, feature.key().len);
+                    if (!feature.has_key())
+                        continue;
+                    std::string name{feature.key().str, feature.key().len};
+                    bool is_bool = true;
+                    if (feature.is_map()) {
+                        if (ryml::ConstNodeRef type_node = catalyst::utils::yaml::child(feature, "type");
+                            type_node.readable()) {
+                            const std::string type = catalyst::utils::yaml::asString(type_node).value_or("");
+                            is_bool = (type == "bool");
+                        }
+                    }
+                    auto [it, inserted] = all_features.emplace(std::move(name), is_bool);
+                    if (!inserted && !is_bool) {
+                        it->second = false;
+                    }
                 }
             }
         } catch (const std::exception &e) {
@@ -48,16 +62,12 @@ catalyst::Result<void> catalyst::feature_ls::action([[maybe_unused]] const Parse
         }
     }
 
-    filterUnique(all_features);
-
     catalyst::logger.debug("feature-ls subcommand finished successfully.");
-    if (parse_res.inverse) {
-        std::ranges::for_each(all_features, [](const auto &val) {
-            std::println("{}", val);
-            std::println("no-{}", val);
-        });
-    } else {
-        std::ranges::for_each(all_features, [](const auto &val) { std::println("{}", val); });
+    for (const auto &[name, is_bool] : all_features) {
+        std::println("{}", name);
+        if (parse_res.inverse && is_bool) {
+            std::println("no-{}", name);
+        }
     }
     return {};
 }

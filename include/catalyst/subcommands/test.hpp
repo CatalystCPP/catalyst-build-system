@@ -10,7 +10,8 @@
 
 namespace catalyst::test {
 struct Parse {
-    bool rebuild;
+    bool rebuild = false;
+    bool no_build = false;
     std::vector<std::string> params;
     std::vector<std::string> profiles;
     std::optional<Workspace> workspace;

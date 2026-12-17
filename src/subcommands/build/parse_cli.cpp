@@ -9,10 +9,11 @@ auto catalyst::build::parse(CLI::App &app) -> std::pair<CLI::App *, std::unique_
     CLI::App *build = app.add_subcommand("build", "Build the project.");
     auto ret = std::make_unique<Parse>();
     auto &opts = ret->cli_options;
-    opts.emplace_back("regen", build->add_flag("-r,--regen", ret->regen, "Regenerate the build file.")->default_val(false));
-    opts.emplace_back("force_rebuild",
-                      build->add_flag("-b,--force-rebuild", ret->force_rebuild, "Recompile dependencies.")
-                          ->default_val(false));
+    opts.emplace_back("regen",
+                      build->add_flag("-r,--regen", ret->regen, "Regenerate the build file.")->default_val(false));
+    opts.emplace_back(
+        "force_rebuild",
+        build->add_flag("-b,--force-rebuild", ret->force_rebuild, "Recompile dependencies.")->default_val(false));
     opts.emplace_back(
         "force_refetch",
         build->add_flag("--force-refetch", ret->force_refetch, "Refetch dependencies.")->default_val(false));
@@ -36,11 +37,9 @@ auto catalyst::build::parse(CLI::App &app) -> std::pair<CLI::App *, std::unique_
                       build->add_option("-p,--profiles", ret->profiles, "Profile composition to build.")
                           ->default_val(std::vector{"common"}));
     opts.emplace_back("enabled_features",
-                      build->add_option("-f,--features", ret->enabled_features, "Features to enable.")
-                          ->default_val(std::vector<std::string>{}));
+                      build->add_option("-f,--features", ret->enabled_features, "Features to enable."));
     opts.emplace_back(
-        "backend",
-        build->add_option("--backend", ret->backend, "Backend to use for generation (ninja, gmake, cob)."));
+        "backend", build->add_option("--backend", ret->backend, "Backend to use for generation (ninja, gmake, cob)."));
     return {build, std::move(ret)};
 }
 
