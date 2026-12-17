@@ -42,6 +42,7 @@ struct ToolchainDef {
 
     struct Flags {
         std::string include_dir = "-I{path}";
+        std::string system_include_dir;
         std::string lib_dir = "-L{path}";
         std::string lib = "-l{name}";
         std::string rpath = "-Wl,-rpath,{path}";
@@ -97,6 +98,9 @@ struct ToolchainDef {
 
 // Expands a template string replacing {key} with the corresponding value from vars
 std::string expandTemplate(std::string_view tmpl, const std::unordered_map<std::string_view, std::string> &vars);
+
+// Formats an external/system include directory flag (e.g. `-isystem <path>` or MSVC `/external:I<path>`).
+std::string systemIncludeDirFlag(const ToolchainDef &tc, const std::string &path);
 
 // Parse a ToolchainDef from a YAML file
 Result<ToolchainDef> parseToolchain(const std::filesystem::path &path);

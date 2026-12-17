@@ -16,6 +16,7 @@
 #include "catalyst/hooks.hpp"
 #include "catalyst/process_exec.hpp"
 #include "catalyst/subcommands/fetch.hpp"
+#include "catalyst/subcommands/generate.hpp"
 #include "catalyst/utils/log/log.hpp"
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/toolchain.hpp"
@@ -288,8 +289,8 @@ Result<void> fetchLocal(const FetchLocalArgs &fn_args) {
 
     auto res = catalyst::processExec(std::move(args), local_path.string(), env_map);
     if (catalyst::logger.explainEnabled()) {
-        catalyst::logger.collectExplainChild(child_env, name,
-                                             res ? std::optional<int>(res.value().get()) : std::nullopt);
+        catalyst::logger.collectExplainChild(
+            child_env, name, res ? std::optional<int>(res.value().get()) : std::nullopt);
     }
     if (!res) {
         catalyst::logger.explain("Failed to execute build for local dependency '{}': {}", name, res.error());
@@ -297,8 +298,8 @@ Result<void> fetchLocal(const FetchLocalArgs &fn_args) {
     }
 
     if (res.value().get() != 0) {
-        catalyst::logger.explain("Local dependency '{}' build exited with non-zero status code: {}", name,
-                                 res.value().get());
+        catalyst::logger.explain(
+            "Local dependency '{}' build exited with non-zero status code: {}", name, res.value().get());
         return std::unexpected(std::format("Failed to build local dependency: {}", name));
     }
     catalyst::logger.explain("Local dependency '{}' build completed successfully.", name);
@@ -325,7 +326,8 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
 
     if (parse_args.workspace) {
         if (auto member = parse_args.workspace->findPackage(name)) {
-            catalyst::logger.explain("Dependency '{}' resolved to workspace member at '{}'", name, member->path.string());
+            catalyst::logger.explain(
+                "Dependency '{}' resolved to workspace member at '{}'", name, member->path.string());
             catalyst::logger.info(
                 "Dependency '{}' found in workspace at '{}'. Linking...", name, member->path.string());
             fs::path lib_path = fs::path(build_dir) / "catalyst-libs" / name;
@@ -365,7 +367,11 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
         locked_version = lockfile_deps.at(name).version;
         locked_path = lockfile_deps.at(name).path;
         catalyst::logger.explain("Dependency '{}' is locked: version='{}', hash='{}', url='{}', path='{}'",
-                                 name, locked_version, locked_hash, locked_url, locked_path);
+                                 name,
+                                 locked_version,
+                                 locked_hash,
+                                 locked_url,
+                                 locked_path);
         catalyst::logger.debug("Dependency '{}' is locked.", name);
     } else {
         catalyst::logger.explain("Dependency '{}' is unpinned (no matching entry in lockfile)", name);
@@ -397,8 +403,8 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
     } else {
         fs::path dep_path = fs::path(build_dir) / "catalyst-libs" / name;
         if (fs::exists(dep_path)) {
-            catalyst::logger.explain("Dependency '{}': selected source 'git' (reusing cached checkout at '{}')",
-                                     name, dep_path.string());
+            catalyst::logger.explain(
+                "Dependency '{}': selected source 'git' (reusing cached checkout at '{}')", name, dep_path.string());
             std::println(std::cout, "Skipping fetch for existing git dependency: {}", name);
         } else {
             std::string version;
@@ -417,8 +423,8 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
             else
                 url = source;
 
-            catalyst::logger.explain("Dependency '{}': selected source 'git' (cloning from url='{}', ref/version='{}')",
-                                     name, url, version);
+            catalyst::logger.explain(
+                "Dependency '{}': selected source 'git' (cloning from url='{}', ref/version='{}')", name, url, version);
             if (auto res = fetchGit(build_dir, name, url, version, locked_hash); !res)
                 return std::unexpected(res.error());
         }
@@ -427,6 +433,34 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
 }
 
 } // namespace
+
+std::string fetchState(const utils::yaml::Configuration &config, const std::optional<Workspace> &workspace) {
+    namespace yaml = utils::yaml;
+    std::string state = "v1\n";
+    if (auto deps = yaml::child(config.rootRef(), "dependencies"); deps.readable()) {
+        state += "dependencies:\n";
+        state += yaml::emitYaml(deps);
+        state += "\n";
+    } else {
+        state += "dependencies: []\n";
+    }
+
+    fs::path lockfile_path = workspace ? (workspace->getRoot() / "catalyst.lock") : fs::path("catalyst.lock");
+    std::error_code ec;
+    if (fs::exists(lockfile_path, ec) && !ec) {
+        std::ifstream lock_in{lockfile_path, std::ios::binary};
+        if (lock_in) {
+            state += "lockfile:\n";
+            state.append(std::istreambuf_iterator<char>{lock_in}, std::istreambuf_iterator<char>{});
+            state += "\n";
+        } else {
+            state += "lockfile: <unreadable>\n";
+        }
+    } else {
+        state += "lockfile: <none>\n";
+    }
+    return state;
+}
 
 Result<void> action(const Parse &parse_args) {
     catalyst::logger.debug("Fetch subcommand invoked.");
@@ -475,13 +509,18 @@ Result<void> action(const Parse &parse_args) {
             }
         }
         catalyst::logger.explain("Lockfile discovered at '{}' ({} pinned dependencies loaded)",
-                                 fs::absolute(lockfile_path).string(), lockfile_deps.size());
+                                 fs::absolute(lockfile_path).string(),
+                                 lockfile_deps.size());
     } else {
         catalyst::logger.explain("No lockfile found at '{}'", fs::absolute(lockfile_path).string());
     }
 
     namespace yaml = utils::yaml;
     std::string build_dir = config.getBuildDir().string();
+    if (!parse_args.local_only) {
+        std::error_code ec;
+        fs::remove(fs::path(build_dir) / FETCH_STATE_FILENAME, ec);
+    }
     if (auto deps = yaml::child(config.rootRef(), "dependencies"); deps.readable() && deps.is_seq()) {
         std::vector<ryml::ConstNodeRef> parallel_deps;
         std::vector<ryml::ConstNodeRef> serial_deps;
@@ -605,6 +644,17 @@ Result<void> action(const Parse &parse_args) {
         catalyst::logger.debug("Running post-fetch hooks.");
         if (auto res = hooks::postFetch(config); !res)
             return res;
+
+        std::error_code ec;
+        fs::create_directories(build_dir, ec);
+        const fs::path fetch_state_path = fs::path(build_dir) / FETCH_STATE_FILENAME;
+        std::ofstream fetch_state_out{fetch_state_path, std::ios::binary | std::ios::trunc};
+        if (fetch_state_out) {
+            fetch_state_out << fetchState(config, parse_args.workspace);
+        }
+        // Invalidate the generated build file state so the next build regenerates
+        // with the freshly fetched dependency artifacts.
+        fs::remove(fs::path(build_dir) / catalyst::generate::GENERATION_STATE_FILENAME, ec);
     }
 
     catalyst::logger.debug("Fetch subcommand finished successfully.");

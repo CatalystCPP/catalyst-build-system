@@ -1,9 +1,14 @@
 #include <algorithm>
+#include <cctype>
+#include <cstdint>
 #include <expected>
 #include <filesystem>
 #include <format>
+#include <functional>
+#include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -19,9 +24,8 @@ namespace {
 
 bool isCxxSource(const fs::path &src, const catalyst::toolchain::ToolchainDef &tc) {
     const std::string ext = src.extension().string();
-    return std::ranges::contains(tc.extensions.cpp_sources, ext)
-        || std::ranges::contains(tc.extensions.c_sources, ext)
-        || catalyst::generate::modules::isInterfaceExtension(src, tc);
+    return std::ranges::contains(tc.extensions.cpp_sources, ext) || std::ranges::contains(tc.extensions.c_sources, ext)
+           || catalyst::generate::modules::isInterfaceExtension(src, tc);
 }
 
 // Whitespace-split a flags string into argv elements for the scanner
@@ -41,6 +45,36 @@ std::vector<std::string> splitFlags(std::string_view flags) {
         pos = end;
     }
     return args;
+}
+
+std::string yamlQuote(std::string_view value) {
+    std::string quoted;
+    quoted.reserve(value.size() + 2);
+    quoted.push_back('"');
+    for (char c : value) {
+        switch (c) {
+            case '"':
+                quoted += "\\\"";
+                break;
+            case '\\':
+                quoted += "\\\\";
+                break;
+            case '\n':
+                quoted += "\\n";
+                break;
+            case '\r':
+                quoted += "\\r";
+                break;
+            case '\t':
+                quoted += "\\t";
+                break;
+            default:
+                quoted.push_back(c);
+                break;
+        }
+    }
+    quoted.push_back('"');
+    return quoted;
 }
 
 } // namespace
@@ -106,16 +140,20 @@ Result<ModuleInfo> parseP1689(std::string_view json) {
 
 Result<ScanResult> scanModules(const std::unordered_set<fs::path> &source_set,
                                const catalyst::toolchain::ToolchainDef &tc,
-                               std::string_view cxxflags) {
+                               std::string_view cxxflags,
+                               const ExternalModuleMap &external_modules) {
     ScanResult scan;
 
-    // Modules only enter a project through an interface unit; without one
-    // there is nothing to resolve, and we avoid requiring clang-scan-deps.
-    if (std::ranges::none_of(source_set, [&tc](const fs::path &src) { return isInterfaceExtension(src, tc); })) {
+    // Modules only enter a project through an interface unit or an external
+    // dependency providing modules; without either, there is nothing to resolve,
+    // and we avoid requiring clang-scan-deps.
+    if (external_modules.empty()
+        && std::ranges::none_of(source_set, [&tc](const fs::path &src) { return isInterfaceExtension(src, tc); })) {
         return scan;
     }
 
-    catalyst::logger.debug("Module interface unit(s) found; running P1689 dependency scan.");
+    catalyst::logger.debug(
+        "Module interface unit(s) or module-providing dependencies found; running P1689 dependency scan.");
     const std::vector<std::string> flag_args = splitFlags(cxxflags);
     const fs::path current_dir = fs::current_path();
 
@@ -159,20 +197,188 @@ Result<ScanResult> scanModules(const std::unordered_set<fs::path> &source_set,
         scan.tu_modules.emplace(src, std::move(*info));
     }
 
-    // Every required module must have a provider in the set. External or
-    // prebuilt modules (import std;, header units) are out of scope for now.
+    // Every required module must have a provider in the local source set or
+    // in a local Catalyst dependency's exported modules.
     for (const auto &[src, info] : scan.tu_modules) {
         for (const auto &req : info.required) {
-            if (!scan.providers.contains(req)) {
-                return std::unexpected(std::format("{} imports module '{}', but no source in the set provides it "
-                                                   "(external/prebuilt modules are not supported yet)",
-                                                   fs::relative(src, current_dir).string(),
-                                                   req));
+            if (!scan.providers.contains(req) && !external_modules.contains(req)) {
+                return std::unexpected(
+                    std::format("{} imports module '{}', but no source or local dependency provides it",
+                                fs::relative(src, current_dir).string(),
+                                req));
             }
         }
     }
 
     return scan;
+}
+
+Result<std::vector<std::string>> transitiveModuleClosure(const ScanResult &scan,
+                                                         const ExternalModuleMap &external_modules,
+                                                         const std::vector<std::string> &direct_required) {
+    enum class VisitState : std::uint8_t { Unvisited, Visiting, Visited };
+    std::unordered_map<std::string, VisitState> states;
+    std::vector<std::string> ordered;
+
+    std::function<Result<void>(const std::string &)> visit = [&](const std::string &mod_name) -> Result<void> {
+        const VisitState state = states[mod_name];
+        if (state == VisitState::Visited) {
+            return {};
+        }
+        if (state == VisitState::Visiting) {
+            return std::unexpected(std::format("Circular module dependency detected involving '{}'", mod_name));
+        }
+
+        std::vector<std::string> deps;
+        if (auto local_it = scan.providers.find(mod_name); local_it != scan.providers.end()) {
+            if (auto tu_it = scan.tu_modules.find(local_it->second); tu_it != scan.tu_modules.end()) {
+                deps = tu_it->second.required;
+            }
+        } else if (auto ext_it = external_modules.find(mod_name); ext_it != external_modules.end()) {
+            deps = ext_it->second.required;
+        } else {
+            return std::unexpected(std::format("No provider for module '{}'", mod_name));
+        }
+
+        states[mod_name] = VisitState::Visiting;
+        std::ranges::sort(deps);
+        for (const std::string &dep : deps) {
+            if (auto res = visit(dep); !res) {
+                return res;
+            }
+        }
+        states[mod_name] = VisitState::Visited;
+        ordered.push_back(mod_name);
+        return {};
+    };
+
+    std::vector<std::string> sorted_direct = direct_required;
+    std::ranges::sort(sorted_direct);
+    for (const std::string &req : sorted_direct) {
+        if (auto res = visit(req); !res) {
+            return std::unexpected(res.error());
+        }
+    }
+
+    return ordered;
+}
+
+std::string serializeModuleManifest(const ScanResult &scan,
+                                    const fs::path &build_dir,
+                                    const catalyst::toolchain::ToolchainDef &tc) {
+    std::vector<std::string> names;
+    names.reserve(scan.providers.size());
+    for (const auto &[name, _] : scan.providers) {
+        names.push_back(name);
+    }
+    std::ranges::sort(names);
+
+    std::ostringstream out;
+    out << "modules:";
+    if (names.empty()) {
+        out << " []\n";
+        return out.str();
+    }
+    out << '\n';
+    for (const std::string &name : names) {
+        const fs::path &src = scan.providers.at(name);
+        const std::string abs_bmi = fs::absolute(build_dir / bmiPath(name, tc)).string();
+        out << "  - name: " << yamlQuote(name) << '\n';
+        out << "    bmi: " << yamlQuote(abs_bmi) << '\n';
+        std::vector<std::string> reqs;
+        if (auto it = scan.tu_modules.find(src); it != scan.tu_modules.end()) {
+            reqs = it->second.required;
+        }
+        std::ranges::sort(reqs);
+        if (reqs.empty()) {
+            out << "    requires: []\n";
+        } else {
+            out << "    requires:\n";
+            for (const std::string &req : reqs) {
+                out << "      - " << yamlQuote(req) << '\n';
+            }
+        }
+    }
+    return out.str();
+}
+
+Result<ExternalModuleMap> parseModuleManifest(std::string_view yaml_content) {
+    namespace yaml = catalyst::utils::yaml;
+    auto tree = yaml::parseYaml(yaml_content, "<catalyst_modules>");
+    if (!tree) {
+        return std::unexpected(std::format("Failed to parse module manifest: {}", tree.error()));
+    }
+
+    ExternalModuleMap result;
+    ryml::ConstNodeRef modules_node = yaml::child(tree->crootref(), "modules");
+    if (!modules_node.readable() || !modules_node.is_seq()) {
+        return result;
+    }
+
+    for (ryml::ConstNodeRef entry : modules_node.children()) {
+        auto name = yaml::asString(yaml::child(entry, "name"));
+        auto bmi = yaml::asString(yaml::child(entry, "bmi"));
+        if (!name || !bmi || name->empty() || bmi->empty()) {
+            return std::unexpected("Module manifest entry is missing 'name' or 'bmi'");
+        }
+        ExternalModule mod;
+        mod.name = *name;
+        mod.bmi_path = *bmi;
+        if (auto reqs = yaml::asStringVector(yaml::child(entry, "requires"))) {
+            mod.required = std::move(*reqs);
+        }
+        result.emplace(mod.name, std::move(mod));
+    }
+    return result;
+}
+
+bool supportsModuleFileDeps(const catalyst::toolchain::ToolchainDef &tc) {
+    const bool has_depfile = tc.compiler.cxx.command.contains("{object}.d") || tc.compiler.cxx.command.contains("-MMD")
+                             || tc.compiler.cxx.command.contains("-MD");
+    if (!has_depfile) {
+        return false;
+    }
+
+    std::string exe = fs::path(tc.compiler.cxx.executable).filename().string();
+    std::ranges::transform(exe, exe.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    if (exe.contains("clang")) {
+        return true;
+    }
+    if (exe == "cl" || exe == "cl.exe" || exe == "g++" || exe == "gcc" || exe.starts_with("g++-")
+        || exe.starts_with("gcc-") || exe.ends_with("-g++") || exe.ends_with("-gcc")) {
+        return false;
+    }
+    return true;
+}
+
+std::string yamlQuote(std::string_view value) {
+    std::string quoted;
+    quoted.reserve(value.size() + 2);
+    quoted.push_back('"');
+    for (char c : value) {
+        switch (c) {
+            case '"':
+                quoted += "\\\"";
+                break;
+            case '\\':
+                quoted += "\\\\";
+                break;
+            case '\n':
+                quoted += "\\n";
+                break;
+            case '\r':
+                quoted += "\\r";
+                break;
+            case '\t':
+                quoted += "\\t";
+                break;
+            default:
+                quoted.push_back(c);
+                break;
+        }
+    }
+    quoted.push_back('"');
+    return quoted;
 }
 
 } // namespace catalyst::generate::modules

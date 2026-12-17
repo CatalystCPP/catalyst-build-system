@@ -29,6 +29,21 @@ struct Parse {
 /// Preprocessor names and literal values, independent of compiler flag syntax.
 using FeatureDefinitions = std::map<std::string, std::string>;
 
+namespace modules {
+
+/// Metadata for a module provided by an external (e.g. local Catalyst) dependency.
+struct ExternalModule {
+    std::string name;                  ///< logical module name (e.g. "inventory" or "inventory:sku")
+    std::string bmi_path;              ///< absolute path to the precompiled BMI (.pcm)
+    std::vector<std::string> required; ///< logical names of modules imported by this interface
+};
+
+using ExternalModuleMap = std::map<std::string, ExternalModule>;
+
+inline constexpr std::string_view MODULES_MANIFEST_FILENAME = ".catalyst_modules.yaml";
+
+} // namespace modules
+
 struct FindRes {
     std::string lib_path;
     std::string inc_path;
@@ -37,6 +52,7 @@ struct FindRes {
     FeatureDefinitions definitions{};
     std::string configuration_state{};
     std::vector<std::string> link_inputs{}; ///< Local library artifacts that invalidate consumers' link steps.
+    modules::ExternalModuleMap modules{};   ///< Precompiled C++20 modules exported by local dependencies.
 };
 
 /// Snapshot composed configuration, CLI overrides, the resolved source set and transitive local manifests for
@@ -166,12 +182,34 @@ std::string bmiPath(std::string_view module_name, const catalyst::toolchain::Too
 
 /// Runs `clang-scan-deps -format=p1689` over every C++ TU in @p source_set,
 /// reusing @p cxxflags (the exact flags the compile steps will get). Skipped
-/// entirely (empty result) when the set contains no module-interface unit, so
-/// projects without modules never need clang-scan-deps installed. A required
-/// module with no provider in the set is an error.
+/// entirely (empty result) when the set contains no module-interface unit and
+/// @p external_modules is empty, so projects without modules never need
+/// clang-scan-deps installed. A required module with no provider in the set or
+/// in @p external_modules is an error.
 Result<ScanResult> scanModules(const std::unordered_set<std::filesystem::path> &source_set,
                                const catalyst::toolchain::ToolchainDef &tc,
-                               std::string_view cxxflags);
+                               std::string_view cxxflags,
+                               const ExternalModuleMap &external_modules = {});
+
+/// Computes the full transitive closure of modules required by @p direct_required,
+/// traversing both local providers in @p scan and external dependency modules in
+/// @p external_modules. Returns module names in deterministic topological order
+/// (dependencies before dependents). Errors on missing providers or cycles.
+Result<std::vector<std::string>> transitiveModuleClosure(const ScanResult &scan,
+                                                         const ExternalModuleMap &external_modules,
+                                                         const std::vector<std::string> &direct_required);
+
+/// Serializes the package's provided modules (with absolute BMI paths) to YAML
+/// for downstream local consumers.
+std::string serializeModuleManifest(const ScanResult &scan,
+                                    const std::filesystem::path &build_dir,
+                                    const catalyst::toolchain::ToolchainDef &tc);
+
+/// Parses a serialized module manifest produced by serializeModuleManifest().
+Result<ExternalModuleMap> parseModuleManifest(std::string_view yaml_content);
+
+/// True when the toolchain's C++ compiler supports `-fmodule-file-deps` and emits depfiles.
+bool supportsModuleFileDeps(const catalyst::toolchain::ToolchainDef &tc);
 
 } // namespace modules
 

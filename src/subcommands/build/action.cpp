@@ -49,8 +49,8 @@ struct BuildFailureGuard {
         if (!result) {
             catalyst::logger.explain("Build failed: '{}'. Invoking on-build-failure hook.", result.error());
             if (auto hook_res = hooks::onBuildFailure(config); !hook_res) {
-                catalyst::logger.explain("on-build-failure hook failed: '{}' (original error: '{}')", hook_res.error(),
-                                         result.error());
+                catalyst::logger.explain(
+                    "on-build-failure hook failed: '{}' (original error: '{}')", hook_res.error(), result.error());
                 catalyst::logger.error("on_build_failure hook failed: {}", hook_res.error());
                 result =
                     std::unexpected(result.error() + "\nAdditionally, the on_build_failure hook failed with error: "
@@ -105,7 +105,9 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
             }
             const std::string &name = *name_opt;
             catalyst::logger.explain("Discovered workspace member '{}' at '{}' (configured profiles: [{}]).",
-                                     name, member.path.string(), join_vec(profiles));
+                                     name,
+                                     member.path.string(),
+                                     join_vec(profiles));
 
             PackageInfo info;
             info.name = name;
@@ -116,8 +118,8 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
                 deps.readable() && deps.is_seq()) {
                 for (ryml::ConstNodeRef dep : deps.children()) {
                     if (auto dep_name = yaml::asString(yaml::child(dep, "name"))) {
-                        catalyst::logger.explain("Workspace dependency edge: member '{}' declares dependency on '{}'.",
-                                                 name, *dep_name);
+                        catalyst::logger.explain(
+                            "Workspace dependency edge: member '{}' declares dependency on '{}'.", name, *dep_name);
                         info.dependencies.push_back(std::move(*dep_name));
                     }
                 }
@@ -206,8 +208,11 @@ Result<std::unordered_set<std::string>> workspaceTargets(const WorkspaceBuildGra
             excluded_names += name;
         }
     }
-    catalyst::logger.explain("Workspace target selection: requested package '{}', dependency closure: [{}], excluded members: [{}]",
-                             requested_package, target_names, excluded_names);
+    catalyst::logger.explain(
+        "Workspace target selection: requested package '{}', dependency closure: [{}], excluded members: [{}]",
+        requested_package,
+        target_names,
+        excluded_names);
     return targets;
 }
 
@@ -355,8 +360,9 @@ Result<void> buildWorkspace(const WorkspaceBuildGraph &graph,
         if (!has_prereq)
             independent_pkgs.push_back(pkg);
     }
-    catalyst::logger.explain("Workspace concurrency planning: independent packages eligible to build concurrently: [{}]",
-                             join_vec(independent_pkgs));
+    catalyst::logger.explain(
+        "Workspace concurrency planning: independent packages eligible to build concurrently: [{}]",
+        join_vec(independent_pkgs));
 
     for (const auto &package_name : graph.build_order) {
         if (!targets.contains(package_name))
@@ -382,7 +388,8 @@ Result<void> buildWorkspace(const WorkspaceBuildGraph &graph,
                                 if (!dependency_result) {
                                     catalyst::logger.explain(
                                         "Workspace member '{}' skipped because prerequisite '{}' failed.",
-                                        package.name, dependency_name);
+                                        package.name,
+                                        dependency_name);
                                     return std::unexpected(std::format(
                                         "Workspace member '{}' was not built because dependency '{}' failed: "
                                         "{}",
@@ -450,13 +457,24 @@ bool depMissing(const utils::yaml::Configuration &config) {
         return false;
     }
     for (ryml::ConstNodeRef dep : deps.children()) {
-        if (yaml::asString(yaml::child(dep, "source")) != "git") {
-            continue;
-        }
-        std::string dep_name = yaml::asString(yaml::child(dep, "name")).value_or("");
-        if (!fs::exists(build_dir / "catalyst-libs" / dep_name)) {
-            catalyst::logger.warn("Missing dependency: {}", dep_name);
-            return true;
+        const auto source = yaml::asString(yaml::child(dep, "source")).value_or("");
+        const std::string dep_name = yaml::asString(yaml::child(dep, "name")).value_or("");
+        if (source == "git") {
+            if (!fs::exists(build_dir / "catalyst-libs" / dep_name)) {
+                catalyst::logger.warn("Missing git dependency: {}", dep_name);
+                return true;
+            }
+        } else if (source == "vcpkg") {
+            const fs::path vcpkg_status = build_dir / "vcpkg_installed" / "vcpkg" / "status";
+            if (!fs::exists(vcpkg_status)) {
+                catalyst::logger.debug("Missing vcpkg manifest install for dependency: {}", dep_name);
+                return true;
+            }
+        } else if (source == "conan") {
+            if (!fs::is_directory(build_dir / "conan")) {
+                catalyst::logger.debug("Missing conan build directory for dependency: {}", dep_name);
+                return true;
+            }
         }
     }
     return false;
@@ -494,7 +512,8 @@ Result<void> generateCompileCommands(const fs::path &build_dir, const std::strin
         return {};
     }
     if (generator == "gmake" || generator == "make") {
-        catalyst::logger.explain("Compilation database was not created: automatic generation is not supported for Makefiles.");
+        catalyst::logger.explain(
+            "Compilation database was not created: automatic generation is not supported for Makefiles.");
         catalyst::logger.warn("Automatic compile commands generation is not supported for Makefiles. Skipping.");
     }
     return {}; // don't fail if we don't know how to generate compile commands for this generator, it's not critical
@@ -545,11 +564,15 @@ Result<void> action(const Parse &parse_args) {
         catalyst::logger.explain("Working directory: '{}'.", fs::current_path().string());
         catalyst::logger.explain("Invocation arguments: {}", catalyst::build::describe(parse_args));
 
-        static constexpr std::array<const char *, 9> s_allowlisted_env = {
-            "CATALYST_HOOK", "CATALYST_HOOK_NAME", "CATALYST_WORKSPACE_ROOT",
-            "CATALYST_PROFILES", "CATALYST_FEATURES", "CATALYST_BUILD_DIR",
-            "CATALYST_INTROSPECT_FILE", "CATALYST_MACHINE", "CATALYST_VERBOSE"
-        };
+        static constexpr std::array<const char *, 9> s_allowlisted_env = {"CATALYST_HOOK",
+                                                                          "CATALYST_HOOK_NAME",
+                                                                          "CATALYST_WORKSPACE_ROOT",
+                                                                          "CATALYST_PROFILES",
+                                                                          "CATALYST_FEATURES",
+                                                                          "CATALYST_BUILD_DIR",
+                                                                          "CATALYST_INTROSPECT_FILE",
+                                                                          "CATALYST_MACHINE",
+                                                                          "CATALYST_VERBOSE"};
         std::vector<std::string> env_entries;
         for (const char *var : s_allowlisted_env) {
             if (const char *val = std::getenv(var)) {
@@ -606,7 +629,8 @@ Result<void> action(const Parse &parse_args) {
 
     if (catalyst::logger.explainEnabled()) {
         if (auto min_ver = config.getString("meta.min_ver")) {
-            catalyst::logger.explain("Manifest declared minimum Catalyst version: '{}' (current: '{}').", *min_ver,
+            catalyst::logger.explain("Manifest declared minimum Catalyst version: '{}' (current: '{}').",
+                                     *min_ver,
                                      catalyst::CATALYST_VERSION);
         }
     }
@@ -636,8 +660,10 @@ Result<void> action(const Parse &parse_args) {
         fs::path build_dir = config.getBuildDir();
         std::string generator =
             parse_args.backend.empty() ? config.getString("meta.generator").value_or("cob") : parse_args.backend;
-        std::string generator_source = !parse_args.backend.empty() ? "CLI override (--backend)" :
-            (config.getString("meta.generator") ? "manifest (meta.generator)" : "default fallback");
+        std::string generator_source =
+            !parse_args.backend.empty()
+                ? "CLI override (--backend)"
+                : (config.getString("meta.generator") ? "manifest (meta.generator)" : "default fallback");
         std::string build_filename = catalyst::generate::buildFilename(generator);
         fs::path build_file_path = build_dir / build_filename;
 
@@ -646,24 +672,32 @@ Result<void> action(const Parse &parse_args) {
 
         // Local dependencies need an incremental build check on every invocation.
         // Fetch first so generation never consumes missing/stale dependency metadata.
-        const auto fetch_sentinel = build_dir / ".catalyst_fetched";
-        const bool needs_fetch = !fs::exists(fetch_sentinel) || parse_args.force_refetch || depMissing(config);
+        const auto fetch_sentinel = build_dir / catalyst::fetch::FETCH_STATE_FILENAME;
+        const std::string current_fetch_state = catalyst::fetch::fetchState(config, parse_args.workspace);
+        bool fetch_state_matches = false;
+        if (fs::exists(fetch_sentinel)) {
+            std::ifstream fetch_state_in{fetch_sentinel, std::ios::binary};
+            if (fetch_state_in) {
+                const std::string stored_fetch_state{std::istreambuf_iterator<char>{fetch_state_in},
+                                                     std::istreambuf_iterator<char>{}};
+                fetch_state_matches = (stored_fetch_state == current_fetch_state);
+            }
+        }
+        const bool needs_fetch = !fetch_state_matches || parse_args.force_refetch || depMissing(config);
         if (parse_args.force_refetch) {
             catalyst::logger.explain("Forced refetch requested: removing '{}' and '{}'",
                                      fs::absolute(build_dir / "catalyst-libs").string(),
                                      fs::absolute(fetch_sentinel).string());
             fs::remove_all(build_dir / "catalyst-libs");
             fs::remove(fetch_sentinel);
+        } else if (!fetch_state_matches) {
+            catalyst::logger.explain("Dependency fetch required: fetch state missing or dependencies changed.");
         }
         if (auto res = catalyst::fetch::action(
                 {.profiles = parse_args.profiles, .workspace = parse_args.workspace, .local_only = !needs_fetch});
             !res) {
             result = std::unexpected(res.error());
             return;
-        }
-        if (needs_fetch) {
-            fs::create_directories(build_dir);
-            std::ofstream{fetch_sentinel};
         }
 
         auto state = catalyst::generate::generationState(config, parse_args.profiles, parse_args.enabled_features);
@@ -716,7 +750,8 @@ Result<void> action(const Parse &parse_args) {
                             (profile == "common") ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile);
                         if (fs::exists(profile_path) && fs::last_write_time(profile_path) > build_time) {
                             needs_regen = true;
-                            regen_reason = std::format("profile manifest '{}' is newer than build file", profile_path.string());
+                            regen_reason =
+                                std::format("profile manifest '{}' is newer than build file", profile_path.string());
                             catalyst::logger.explain("Build file regeneration required: {}.", regen_reason);
                             break;
                         }
@@ -773,7 +808,8 @@ Result<void> action(const Parse &parse_args) {
                     "Failed to publish compilation database to {}: {}", stable_compdb.string(), ec.message());
             } else {
                 catalyst::logger.debug("Published compilation database to {}", stable_compdb.string());
-                catalyst::logger.explain("Published compilation database to: '{}'", fs::absolute(stable_compdb).string());
+                catalyst::logger.explain("Published compilation database to: '{}'",
+                                         fs::absolute(stable_compdb).string());
             }
 
             // 2. Project root path (e.g. compile_commands.json)

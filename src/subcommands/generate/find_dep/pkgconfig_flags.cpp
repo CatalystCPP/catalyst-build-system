@@ -14,7 +14,7 @@ void appendPkgConfigFlags(const std::string &flags,
     std::string token;
     while (stream >> token) {
         if (token.starts_with("-I")) {
-            result.inc_path += " " + catalyst::toolchain::expandTemplate(tc.flags.include_dir, {{"path", token.substr(2)}});
+            result.inc_path += " " + catalyst::toolchain::systemIncludeDirFlag(tc, token.substr(2));
         } else if (token.starts_with("-L")) {
             std::string path = token.substr(2);
             result.lib_path += " " + catalyst::toolchain::expandTemplate(tc.flags.lib_dir, {{"path", path}});

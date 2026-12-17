@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <expected>
 #include <format>
+#include <fstream>
+#include <iterator>
 #include <string>
 
 #include "catalyst/dir_guard.hpp"
@@ -107,6 +109,23 @@ Result<FindRes> resolveLocal(ryml::ConstNodeRef dep,
         result.link_inputs.push_back(fs::absolute(profile.getBuildDir() / filename).string());
         result.configuration_state += "\n" + catalyst::toolchain::serializeToolchain(*dependency_tc);
     }
+    const fs::path dep_modules_manifest = fs::absolute(profile.getBuildDir() / modules::MODULES_MANIFEST_FILENAME);
+    if (fs::exists(dep_modules_manifest)) {
+        if (std::ifstream manifest_in{dep_modules_manifest, std::ios::binary}; manifest_in) {
+            const std::string content{std::istreambuf_iterator<char>{manifest_in}, std::istreambuf_iterator<char>{}};
+            auto parsed_modules = modules::parseModuleManifest(content);
+            if (!parsed_modules) {
+                return std::unexpected(std::format("Local dependency '{}' has invalid module manifest '{}': {}",
+                                                   dep_name,
+                                                   dep_modules_manifest.string(),
+                                                   parsed_modules.error()));
+            }
+            for (auto &[mod_name, ext_mod] : *parsed_modules) {
+                result.modules.emplace(mod_name, std::move(ext_mod));
+            }
+            result.configuration_state += "\n" + content;
+        }
+    }
     if (auto deps = yaml::child(profile.rootRef(), "dependencies"); deps.readable() && deps.is_seq()) {
         for (auto child : deps.children()) {
             auto resolved = yaml::asString(yaml::child(child, "source")) == "local"
@@ -125,6 +144,9 @@ Result<FindRes> resolveLocal(ryml::ConstNodeRef dep,
             result.lib_dirs.insert(result.lib_dirs.end(), resolved->lib_dirs.begin(), resolved->lib_dirs.end());
             result.link_inputs.insert(
                 result.link_inputs.end(), resolved->link_inputs.begin(), resolved->link_inputs.end());
+            for (auto &[mod_name, ext_mod] : resolved->modules) {
+                result.modules.emplace(mod_name, std::move(ext_mod));
+            }
         }
     }
     return result;
