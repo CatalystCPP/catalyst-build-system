@@ -82,7 +82,8 @@ struct DependencyInfo {
 
 void collectDependencies(const utils::yaml::Configuration &config,
                          std::unordered_map<std::string, DependencyInfo> &locked_deps,
-                         const std::optional<Workspace> &workspace) {
+                         const std::optional<Workspace> &workspace,
+                         const fs::path &member_dir = fs::current_path()) {
     namespace yaml = utils::yaml;
     ryml::ConstNodeRef deps = yaml::child(config.rootRef(), "dependencies");
     if (!deps.readable() || !deps.is_seq())
@@ -94,12 +95,6 @@ void collectDependencies(const utils::yaml::Configuration &config,
             continue;
 
         const std::string &name = *name_opt;
-
-        // Skip if it's a workspace member
-        if (workspace && workspace->findPackage(name)) {
-            catalyst::logger.debug("Skipping workspace dependency: {}", name);
-            continue;
-        }
 
         DependencyInfo info;
         info.name = name;
@@ -113,7 +108,25 @@ void collectDependencies(const utils::yaml::Configuration &config,
             info.triplet = yaml::asString(yaml::child(dep, "triplet")).value_or("");
             info.features = yaml::asStringVector(yaml::child(dep, "using")).value_or(std::vector<std::string>{});
         } else if (info.source == "local") {
-            info.path = yaml::asString(yaml::child(dep, "path")).value_or("");
+            if (workspace) {
+                if (auto member = workspace->findPackage(name)) {
+                    std::error_code ec;
+                    fs::path rel = fs::relative(member->path, workspace->getRoot(), ec);
+                    info.path = (!ec && !rel.empty()) ? rel.string() : member->path.string();
+                } else if (auto declared_path = yaml::asString(yaml::child(dep, "path"));
+                           declared_path && !declared_path->empty()) {
+                    fs::path p{*declared_path};
+                    if (p.is_relative()) {
+                        std::error_code ec;
+                        fs::path rel = fs::relative(member_dir / p, workspace->getRoot(), ec);
+                        info.path = (!ec && !rel.empty()) ? rel.string() : *declared_path;
+                    } else {
+                        info.path = *declared_path;
+                    }
+                }
+            } else {
+                info.path = yaml::asString(yaml::child(dep, "path")).value_or("");
+            }
         }
 
         locked_deps[name] = info;
@@ -139,6 +152,7 @@ Result<void> action(const Parse &parse_args) {
         const auto &members = parse_args.workspace->getMembers();
         struct MemberConfig {
             std::string name;
+            fs::path path;
             std::optional<utils::yaml::Configuration> config;
         };
         std::vector<MemberConfig> configs(members.size());
@@ -147,6 +161,7 @@ Result<void> action(const Parse &parse_args) {
         size_t idx = 0;
         for (const auto &[name, member] : members) {
             configs[idx].name = name;
+            configs[idx].path = member.path;
             threads.emplace_back([&cfg = configs[idx], m = member]() {
                 std::vector<std::string> profiles = m.profiles;
                 if (profiles.empty())
@@ -166,7 +181,7 @@ Result<void> action(const Parse &parse_args) {
 
         for (const auto &mc : configs) {
             if (mc.config)
-                collectDependencies(*mc.config, locked_deps, parse_args.workspace);
+                collectDependencies(*mc.config, locked_deps, parse_args.workspace, mc.path);
         }
     } else {
         utils::yaml::Configuration config(parse_args.profiles);

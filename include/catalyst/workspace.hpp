@@ -21,6 +21,7 @@ class Workspace {
 private:
     /// @brief utility to turn WORKSPACE.yaml into a catalyst::Workspace
     static std::optional<Workspace> load(const std::filesystem::path &workspace_file);
+
 public:
     /// @brief utility to find WORKSPACE.yaml and return a catalyst::Workspace
     /// Recurses up until WORKSPACE.yaml is found or we go to root directory
@@ -37,15 +38,19 @@ public:
     /// @brief Check if a path is within the workspace
     bool contains(const std::filesystem::path &path) const;
 
+    /// @brief Check if a path is either the workspace root itself or inside one of its declared members
+    /// (excluding nested standalone packages that have their own Catalyst manifest).
+    bool ownsPath(const std::filesystem::path &path) const;
+
     /// @brief Get member by path (if it is a registered member)
     std::optional<WorkspaceMember> getMemberByPath(const std::filesystem::path &path) const;
 
-    /// @brief Find member by package name (manifest.name)
+    /// @brief Find member by package name (manifest.name) or workspace member identifier
     // Note: This involves loading configuration of members
     std::optional<WorkspaceMember> findPackage(std::string_view package_name) const;
 
 private:
-    std::filesystem::path root_path;                            ///< path containing WORKSPACE.yaml
+    std::filesystem::path root_path; ///< path containing WORKSPACE.yaml
     /// @brief map of workspace members
     /// ryaml::ConstNodeRef::key -> WorkspaceMemebr
     std::unordered_map<std::string, WorkspaceMember> members;

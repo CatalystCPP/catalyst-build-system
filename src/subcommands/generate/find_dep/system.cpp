@@ -1,4 +1,5 @@
 #include <expected>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <vector>
@@ -50,12 +51,20 @@ Result<FindRes> findSystem(ryml::ConstNodeRef dep, const catalyst::toolchain::To
     std::vector<std::string> lib_dirs;
 
     if (has_explicit_include) {
-        inc_path += " " + catalyst::toolchain::expandTemplate(tc.flags.include_dir, {{"path", *explicit_include}});
+        std::filesystem::path inc_dir{*explicit_include};
+        if (inc_dir.is_relative()) {
+            inc_dir = std::filesystem::absolute(inc_dir).lexically_normal();
+        }
+        inc_path += " " + catalyst::toolchain::expandTemplate(tc.flags.include_dir, {{"path", inc_dir.string()}});
     }
 
     if (has_explicit_lib) {
-        lib_path += " " + catalyst::toolchain::expandTemplate(tc.flags.lib_dir, {{"path", *explicit_lib}});
-        lib_dirs.push_back(*explicit_lib);
+        std::filesystem::path lib_dir{*explicit_lib};
+        if (lib_dir.is_relative()) {
+            lib_dir = std::filesystem::absolute(lib_dir).lexically_normal();
+        }
+        lib_path += " " + catalyst::toolchain::expandTemplate(tc.flags.lib_dir, {{"path", lib_dir.string()}});
+        lib_dirs.push_back(lib_dir.string());
     }
 
     if (has_explicit_include && has_explicit_lib) {

@@ -9,6 +9,7 @@
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/yaml/configuration.hpp"
 #include "catalyst/utils/yaml/ryml_utils.hpp"
+#include "catalyst/workspace.hpp"
 
 namespace catalyst::generate {
 namespace fs = std::filesystem;
@@ -22,7 +23,14 @@ Result<FindRes> resolveLocal(ryml::ConstNodeRef dep,
     catalyst::logger.debug("Resolving local dependency: {}", dep_name);
 
     auto dep_path_opt = yaml::asString(yaml::child(dep, "path"));
-    if (!dep_path_opt) {
+    if (!dep_path_opt || dep_path_opt->empty()) {
+        if (auto ws = catalyst::Workspace::findRoot()) {
+            if (auto member = ws->findPackage(dep_name)) {
+                dep_path_opt = member->path.string();
+            }
+        }
+    }
+    if (!dep_path_opt || dep_path_opt->empty()) {
         return std::unexpected(std::format("Local Dependency: {} does not define path.", dep_name));
     }
 

@@ -28,6 +28,7 @@
 #include "catalyst/utils/runtime_context.hpp"
 #include "catalyst/utils/toolchain.hpp"
 #include "catalyst/utils/yaml/ryml_utils.hpp"
+#include "catalyst/workspace.hpp"
 
 using catalyst::utils::yaml::appendContentCopy;
 using catalyst::utils::yaml::appendCopy;
@@ -178,6 +179,13 @@ std::uint64_t processId() {
 #else
     return static_cast<std::uint64_t>(getpid());
 #endif
+}
+
+fs::path resolveWorkspaceRoot(const fs::path &package_root) {
+    if (auto ws = catalyst::Workspace::findRoot(package_root)) {
+        return fs::absolute(ws->getRoot());
+    }
+    return package_root;
 }
 
 fs::path makeSnapshotPath() {
@@ -732,9 +740,8 @@ void merge(ryml::Tree &composite, const std::string &profile_name, const fs::pat
             catalyst::logger.debug("Found profile '{}' in CATALYST.yaml", profile_name);
             g_profile_source = fs::absolute(centralized).string();
             if (explainingComposition())
-                catalyst::logger.explain("Loaded profile '{}' from centralized manifest '{}'.",
-                                         profile_name,
-                                         g_profile_source);
+                catalyst::logger.explain(
+                    "Loaded profile '{}' from centralized manifest '{}'.", profile_name, g_profile_source);
             mergeHelper(composite, profile_name, profile);
             return;
         } else if (explainingComposition()) {
@@ -775,9 +782,7 @@ void merge(ryml::Tree &composite, const std::string &profile_name, const fs::pat
         throw std::runtime_error(profile_yaml.error());
     g_profile_source = fs::absolute(profile_path).string();
     if (explainingComposition())
-        catalyst::logger.explain("Loaded split manifest '{}' for profile '{}'.",
-                                 g_profile_source,
-                                 profile_name);
+        catalyst::logger.explain("Loaded split manifest '{}' for profile '{}'.", g_profile_source, profile_name);
     mergeHelper(composite, profile_name, profile_yaml->crootref());
 }
 
@@ -819,8 +824,8 @@ Configuration::Configuration(const std::vector<std::string> &profiles, const std
             catalyst::logger.explain(
                 "Resolved artifact type is BINARY: compiles source files into objects and links an executable.");
         } else if (artifact_type == "STATICLIB") {
-            catalyst::logger.explain(
-                "Resolved artifact type is STATICLIB: compiles source files into objects and packages them into an archive.");
+            catalyst::logger.explain("Resolved artifact type is STATICLIB: compiles source files into objects and "
+                                     "packages them into an archive.");
         } else if (artifact_type == "SHAREDLIB") {
             catalyst::logger.explain(
                 "Resolved artifact type is SHAREDLIB: compiles source files into objects and links a shared library.");
@@ -838,7 +843,6 @@ catalyst::utils::yaml::ExplainCompositionGuard::ExplainCompositionGuard(bool ena
 catalyst::utils::yaml::ExplainCompositionGuard::~ExplainCompositionGuard() {
     g_explain_composition = previous;
 }
-
 
 Configuration::Configuration(Configuration &&) noexcept = default;
 
@@ -912,12 +916,13 @@ catalyst::Result<void> Configuration::syncHookState(std::string_view hook_name) 
         if (command_line.empty())
             command_line.emplace_back("catalyst");
 
+        const fs::path workspace_root = resolveWorkspaceRoot(root_dir);
         const std::string metadata_json = std::format(
             R"({{"_catalyst":{{"command_line":{},"hook":{},"profiles":{},"features":{{}},"workspace_root":{},"build_dir":{}}}}})",
             jsonStringSequence(command_line),
             jsonQuote(hook_name),
             jsonStringSequence(profile_names),
-            jsonQuote(root_dir.string()),
+            jsonQuote(workspace_root.string()),
             jsonQuote(getBuildDir().string()));
         auto metadata_tree = parseYaml(metadata_json, "<hook metadata>");
         if (!metadata_tree)
@@ -998,10 +1003,11 @@ catalyst::Result<void> Configuration::syncHookState(std::string_view hook_name) 
 
 std::unordered_map<std::string, std::string> Configuration::hookEnvironment(std::string_view hook_name) const {
     const std::vector<std::string> enabled_features = enabledFeatureNames(composition.crootref());
+    const fs::path workspace_root = resolveWorkspaceRoot(root_dir);
     return {
         {"CATALYST_HOOK", "1"},
         {"CATALYST_HOOK_NAME", std::string{hook_name}},
-        {"CATALYST_WORKSPACE_ROOT", root_dir.string()},
+        {"CATALYST_WORKSPACE_ROOT", workspace_root.string()},
         {"CATALYST_PROFILES", joinCsv(profile_names)},
         {"CATALYST_FEATURES", joinCsv(enabled_features)},
         {"CATALYST_BUILD_DIR", getBuildDir().string()},
