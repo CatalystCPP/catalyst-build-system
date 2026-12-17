@@ -76,4 +76,8 @@ public:
     }
 };
 
+template <> Result<void> DerivedRunner<DocEngine::Doxygen>::run();
+template <> Result<void> DerivedRunner<DocEngine::ClangDoc>::run();
+template <> Result<void> DerivedRunner<DocEngine::Jocasta>::run();
+
 } // namespace catalyst::doc

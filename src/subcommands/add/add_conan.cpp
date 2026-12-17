@@ -43,7 +43,11 @@ Result<void> addToProfile(const std::string &profile, const catalyst::add::conan
     new_dep["source"] = "conan";
     new_dep["version"] = tree.to_arena(args.version);
 
-    return yaml::profileWriteBack(profile_file);
+    if (auto write_res = yaml::profileWriteBack(profile_file); !write_res) {
+        return write_res;
+    }
+    catalyst::logger.info("Added conan dependency '{}' to {}", args.name, profile_file.path.filename().string());
+    return {};
 }
 } // namespace
 

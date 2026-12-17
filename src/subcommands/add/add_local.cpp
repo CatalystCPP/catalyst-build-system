@@ -3,6 +3,7 @@
 
 #include <catalyst/subcommands/add.hpp>
 
+#include "catalyst/utils/log/log.hpp"
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/yaml/load_profile_file.hpp"
 #include "catalyst/utils/yaml/profile_write_back.hpp"
@@ -43,7 +44,11 @@ Result<void> addToProfile(const std::string &profile, const catalyst::add::local
             using_node.append_child() = tree.to_arena(feature);
     }
 
-    return yaml::profileWriteBack(*profile_file);
+    if (auto write_res = yaml::profileWriteBack(*profile_file); !write_res) {
+        return write_res;
+    }
+    catalyst::logger.info("Added local dependency '{}' to {}", args.name, profile_file->path.filename().string());
+    return {};
 }
 
 } // namespace

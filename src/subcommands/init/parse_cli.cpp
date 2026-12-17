@@ -26,7 +26,7 @@ auto catalyst::init::parse(CLI::App &app) -> std::pair<CLI::App *, std::unique_p
     init->add_option("-v,--version", ret->version, "the project's version")->default_str("0.0.1");
 
     init->add_option("-d,--description", ret->description, "a description for the project")
-        ->default_str("Your Description Goes Here.");
+        ->default_str("Your description goes here.");
     init->add_option("--provides", ret->provides, "Artifact provided by this project.")->default_str("");
 
     init->add_option("--include-dirs", ret->dirs.include, "include directories")

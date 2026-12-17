@@ -67,7 +67,11 @@ Result<void> addToProfile(const std::string &profile, const catalyst::add::git::
             using_node.append_child() = tree.to_arena(feature);
     }
 
-    return yaml::profileWriteBack(profile_file);
+    if (auto write_res = yaml::profileWriteBack(profile_file); !write_res) {
+        return write_res;
+    }
+    catalyst::logger.info("Added git dependency '{}' to {}", name, profile_file.path.filename().string());
+    return {};
 }
 } // namespace
 
