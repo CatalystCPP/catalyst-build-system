@@ -387,3 +387,180 @@ pathlib.Path(f"{phase}.json").write_text(json.dumps(payload))
 
     assert len(snapshot_paths) == 1
     assert all(not path.exists() for path in snapshot_paths)
+
+
+def test_script_and_command_hook_failure_reports_phase_without_future_error(tmp_path):
+    project_dir = tmp_path / "hook_fail"
+    project_dir.mkdir()
+    (project_dir / "src").mkdir()
+    (project_dir / "src" / "main.cpp").write_text("int main() { return 0; }\n")
+
+    script_path = project_dir / "no_exec.sh"
+    script_path.write_text("#!/bin/sh\necho hi\n")
+    script_path.chmod(0o644)
+
+    (project_dir / "CATALYST.yaml").write_text(
+        """
+common:
+  meta:
+    generator: cob
+  manifest:
+    name: hook_fail
+    type: binary
+    dirs:
+      source: [src]
+      build: build
+  hooks:
+    pre-build:
+      - script: ./no_exec.sh
+"""
+    )
+
+    result = subprocess.run(
+        [str(CATALYST_BIN), "build"],
+        cwd=project_dir,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "future_error" not in combined
+    assert "No associated state" not in combined
+    assert "pre-build" in result.stderr
+    assert "./no_exec.sh" in result.stderr
+    assert "126" in result.stderr
+    assert result.stderr.count("Pre-build hook failed:") == 1
+
+    # Also check a failing command hook reports its exit code cleanly.
+    (project_dir / "CATALYST.yaml").write_text(
+        """
+common:
+  meta:
+    generator: cob
+  manifest:
+    name: hook_fail
+    type: binary
+    dirs:
+      source: [src]
+      build: build
+  hooks:
+    pre-build:
+      - command: "exit 7"
+"""
+    )
+    cmd_res = subprocess.run(
+        [str(CATALYST_BIN), "build"],
+        cwd=project_dir,
+        capture_output=True,
+        text=True,
+    )
+    assert cmd_res.returncode != 0
+    assert "future_error" not in (cmd_res.stdout + cmd_res.stderr)
+    assert "pre-build" in cmd_res.stderr
+    assert "exit code 7" in cmd_res.stderr
+    assert cmd_res.stderr.count("Pre-build hook failed:") == 1
+
+
+def test_introspect_inside_hook_preserves_parent_catalyst_log(tmp_path):
+    project_dir = tmp_path / "hook_log_preserve"
+    project_dir.mkdir()
+    (project_dir / "src").mkdir()
+    (project_dir / "src" / "main.cpp").write_text("int main() { return 0; }\n")
+    (project_dir / "CATALYST.yaml").write_text(
+        f"""
+common:
+  meta:
+    generator: cob
+  manifest:
+    name: hook_log_preserve
+    type: binary
+    dirs:
+      source: [src]
+      build: build
+  hooks:
+    post-build:
+      - command: "{CATALYST_BIN} introspect manifest.name"
+"""
+    )
+
+    result = subprocess.run(
+        [str(CATALYST_BIN), "build"],
+        cwd=project_dir,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    generations = sorted((project_dir / ".catalyst.logs").glob("*.log"))
+    assert len(generations) == 1
+    log_text = (project_dir / ".catalyst.log").read_text()
+    assert "Build subcommand finished successfully." in log_text
+
+
+def test_build_failure_captures_compiler_diagnostics_in_jsonl_and_suppresses_noise(tmp_path):
+    project_dir = tmp_path / "diag_capture"
+    project_dir.mkdir()
+    (project_dir / "src").mkdir()
+    (project_dir / "src" / "main.cpp").write_text("int main() { return undeclared_identifier_xyz; }\n")
+    (project_dir / "CATALYST.yaml").write_text(
+        """
+common:
+  meta:
+    generator: cob
+  manifest:
+    name: diag_capture
+    type: binary
+    dirs:
+      source: [src]
+      build: build
+"""
+    )
+
+    result = subprocess.run(
+        [str(CATALYST_BIN), "build"],
+        cwd=project_dir,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    combined = result.stdout + result.stderr
+    assert "conan is not installed" not in combined
+    assert "Running pre-build hooks." not in result.stdout
+    assert "Running pre-generate hooks." not in result.stdout
+    assert "\x1b[" not in result.stdout
+    assert "\x1b[" not in result.stderr
+
+    records = [json.loads(line) for line in (project_dir / ".catalyst.log").read_text().splitlines()]
+    assert any("undeclared_identifier_xyz" in r.get("message", "") for r in records), (
+        f"Compiler diagnostic missing from JSONL log: {records}"
+    )
+
+
+def test_run_stdout_is_clean_for_piping(tmp_path):
+    project_dir = tmp_path / "clean_run"
+    project_dir.mkdir()
+    (project_dir / "src").mkdir()
+    (project_dir / "src" / "main.cpp").write_text(
+        '#include <iostream>\nint main() { std::cout << "{\\"ok\\": true}\\n"; return 0; }\n'
+    )
+    (project_dir / "CATALYST.yaml").write_text(
+        """
+common:
+  meta:
+    generator: cob
+  manifest:
+    name: clean_run
+    type: binary
+    dirs:
+      source: [src]
+      build: build
+"""
+    )
+
+    build_res = subprocess.run([str(CATALYST_BIN), "build"], cwd=project_dir, capture_output=True, text=True)
+    assert build_res.returncode == 0, build_res.stderr
+
+    run_res = subprocess.run([str(CATALYST_BIN), "run"], cwd=project_dir, capture_output=True, text=True)
+    assert run_res.returncode == 0, run_res.stderr
+    parsed = json.loads(run_res.stdout)
+    assert parsed == {"ok": True}
+    assert "conan is not installed" not in (run_res.stdout + run_res.stderr)

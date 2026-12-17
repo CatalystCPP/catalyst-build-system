@@ -23,6 +23,7 @@
 #include "catalyst/subcommands/fetch.hpp"
 #include "catalyst/subcommands/generate.hpp"
 #include "catalyst/utils/log/log.hpp"
+#include "catalyst/utils/os/os_defs.hpp"
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/toolchain.hpp"
 #include "catalyst/utils/watcher.hpp"
@@ -49,9 +50,8 @@ struct BuildFailureGuard {
         if (!result) {
             catalyst::logger.explain("Build failed: '{}'. Invoking on-build-failure hook.", result.error());
             if (auto hook_res = hooks::onBuildFailure(config); !hook_res) {
-                catalyst::logger.explain("on-build-failure hook failed: '{}' (original error: '{}')", hook_res.error(),
-                                         result.error());
-                catalyst::logger.error("on_build_failure hook failed: {}", hook_res.error());
+                catalyst::logger.explain(
+                    "on-build-failure hook failed: '{}' (original error: '{}')", hook_res.error(), result.error());
                 result =
                     std::unexpected(result.error() + "\nAdditionally, the on_build_failure hook failed with error: "
                                     + hook_res.error());
@@ -61,6 +61,23 @@ struct BuildFailureGuard {
         }
     }
 };
+
+bool declaresConanDependency(const utils::yaml::Configuration &config) {
+    auto deps = utils::yaml::child(config.rootRef(), "dependencies");
+    if (!deps.readable() || !deps.is_seq())
+        return false;
+    for (auto dep : deps.children()) {
+        if (utils::yaml::asString(utils::yaml::child(dep, "source")) == "conan")
+            return true;
+    }
+    return false;
+}
+
+std::string_view trimTrailingNewlines(std::string_view text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.remove_suffix(1);
+    return text;
+}
 
 struct PackageInfo {
     std::string name;
@@ -105,7 +122,9 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
             }
             const std::string &name = *name_opt;
             catalyst::logger.explain("Discovered workspace member '{}' at '{}' (configured profiles: [{}]).",
-                                     name, member.path.string(), join_vec(profiles));
+                                     name,
+                                     member.path.string(),
+                                     join_vec(profiles));
 
             PackageInfo info;
             info.name = name;
@@ -116,8 +135,8 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
                 deps.readable() && deps.is_seq()) {
                 for (ryml::ConstNodeRef dep : deps.children()) {
                     if (auto dep_name = yaml::asString(yaml::child(dep, "name"))) {
-                        catalyst::logger.explain("Workspace dependency edge: member '{}' declares dependency on '{}'.",
-                                                 name, *dep_name);
+                        catalyst::logger.explain(
+                            "Workspace dependency edge: member '{}' declares dependency on '{}'.", name, *dep_name);
                         info.dependencies.push_back(std::move(*dep_name));
                     }
                 }
@@ -206,8 +225,11 @@ Result<std::unordered_set<std::string>> workspaceTargets(const WorkspaceBuildGra
             excluded_names += name;
         }
     }
-    catalyst::logger.explain("Workspace target selection: requested package '{}', dependency closure: [{}], excluded members: [{}]",
-                             requested_package, target_names, excluded_names);
+    catalyst::logger.explain(
+        "Workspace target selection: requested package '{}', dependency closure: [{}], excluded members: [{}]",
+        requested_package,
+        target_names,
+        excluded_names);
     return targets;
 }
 
@@ -355,8 +377,9 @@ Result<void> buildWorkspace(const WorkspaceBuildGraph &graph,
         if (!has_prereq)
             independent_pkgs.push_back(pkg);
     }
-    catalyst::logger.explain("Workspace concurrency planning: independent packages eligible to build concurrently: [{}]",
-                             join_vec(independent_pkgs));
+    catalyst::logger.explain(
+        "Workspace concurrency planning: independent packages eligible to build concurrently: [{}]",
+        join_vec(independent_pkgs));
 
     for (const auto &package_name : graph.build_order) {
         if (!targets.contains(package_name))
@@ -382,7 +405,8 @@ Result<void> buildWorkspace(const WorkspaceBuildGraph &graph,
                                 if (!dependency_result) {
                                     catalyst::logger.explain(
                                         "Workspace member '{}' skipped because prerequisite '{}' failed.",
-                                        package.name, dependency_name);
+                                        package.name,
+                                        dependency_name);
                                     return std::unexpected(std::format(
                                         "Workspace member '{}' was not built because dependency '{}' failed: "
                                         "{}",
@@ -494,7 +518,8 @@ Result<void> generateCompileCommands(const fs::path &build_dir, const std::strin
         return {};
     }
     if (generator == "gmake" || generator == "make") {
-        catalyst::logger.explain("Compilation database was not created: automatic generation is not supported for Makefiles.");
+        catalyst::logger.explain(
+            "Compilation database was not created: automatic generation is not supported for Makefiles.");
         catalyst::logger.warn("Automatic compile commands generation is not supported for Makefiles. Skipping.");
     }
     return {}; // don't fail if we don't know how to generate compile commands for this generator, it's not critical
@@ -545,11 +570,15 @@ Result<void> action(const Parse &parse_args) {
         catalyst::logger.explain("Working directory: '{}'.", fs::current_path().string());
         catalyst::logger.explain("Invocation arguments: {}", catalyst::build::describe(parse_args));
 
-        static constexpr std::array<const char *, 9> s_allowlisted_env = {
-            "CATALYST_HOOK", "CATALYST_HOOK_NAME", "CATALYST_WORKSPACE_ROOT",
-            "CATALYST_PROFILES", "CATALYST_FEATURES", "CATALYST_BUILD_DIR",
-            "CATALYST_INTROSPECT_FILE", "CATALYST_MACHINE", "CATALYST_VERBOSE"
-        };
+        static constexpr std::array<const char *, 9> s_allowlisted_env = {"CATALYST_HOOK",
+                                                                          "CATALYST_HOOK_NAME",
+                                                                          "CATALYST_WORKSPACE_ROOT",
+                                                                          "CATALYST_PROFILES",
+                                                                          "CATALYST_FEATURES",
+                                                                          "CATALYST_BUILD_DIR",
+                                                                          "CATALYST_INTROSPECT_FILE",
+                                                                          "CATALYST_MACHINE",
+                                                                          "CATALYST_VERBOSE"};
         std::vector<std::string> env_entries;
         for (const char *var : s_allowlisted_env) {
             if (const char *val = std::getenv(var)) {
@@ -606,7 +635,8 @@ Result<void> action(const Parse &parse_args) {
 
     if (catalyst::logger.explainEnabled()) {
         if (auto min_ver = config.getString("meta.min_ver")) {
-            catalyst::logger.explain("Manifest declared minimum Catalyst version: '{}' (current: '{}').", *min_ver,
+            catalyst::logger.explain("Manifest declared minimum Catalyst version: '{}' (current: '{}').",
+                                     *min_ver,
                                      catalyst::CATALYST_VERSION);
         }
     }
@@ -619,25 +649,29 @@ Result<void> action(const Parse &parse_args) {
         config = utils::yaml::Configuration{parse_args.profiles};
         BuildFailureGuard guard{config, result};
 
-        catalyst::logger.info("Running pre-build hooks.");
+        if (declaresConanDependency(config) && !catalyst::utils::os::isCommandInstalled("conan")) {
+            catalyst::logger.warn("conan is not installed or not in PATH.");
+        }
+
+        catalyst::logger.debug("Running pre-build hooks.");
         if (auto res = hooks::preBuild(config); !res) {
-            catalyst::logger.error("Pre-build hook failed: {}", res.error());
-            result = std::unexpected(res.error());
+            result = std::unexpected(std::format("Pre-build hook failed: {}", res.error()));
             return;
         }
 
-        catalyst::logger.info("Running pre-generate hooks.");
+        catalyst::logger.debug("Running pre-generate hooks.");
         if (auto res = hooks::preGenerate(config); !res) {
-            catalyst::logger.error("Pre-generate hook failed: {}", res.error());
-            result = std::unexpected(res.error());
+            result = std::unexpected(std::format("Pre-generate hook failed: {}", res.error()));
             return;
         }
 
         fs::path build_dir = config.getBuildDir();
         std::string generator =
             parse_args.backend.empty() ? config.getString("meta.generator").value_or("cob") : parse_args.backend;
-        std::string generator_source = !parse_args.backend.empty() ? "CLI override (--backend)" :
-            (config.getString("meta.generator") ? "manifest (meta.generator)" : "default fallback");
+        std::string generator_source =
+            !parse_args.backend.empty()
+                ? "CLI override (--backend)"
+                : (config.getString("meta.generator") ? "manifest (meta.generator)" : "default fallback");
         std::string build_filename = catalyst::generate::buildFilename(generator);
         fs::path build_file_path = build_dir / build_filename;
 
@@ -696,8 +730,8 @@ Result<void> action(const Parse &parse_args) {
             const fs::path toolchain_store = build_dir / catalyst::toolchain::RESOLVED_TOOLCHAIN_STORE_FILENAME;
             auto toolchain_changed = toolchainChanged(config, toolchain_store, generator);
             if (!toolchain_changed) {
-                catalyst::logger.error("Failed to resolve toolchain state: {}", toolchain_changed.error());
-                result = std::unexpected(toolchain_changed.error());
+                result =
+                    std::unexpected(std::format("Failed to resolve toolchain state: {}", toolchain_changed.error()));
                 return;
             }
             if (*toolchain_changed) {
@@ -716,7 +750,8 @@ Result<void> action(const Parse &parse_args) {
                             (profile == "common") ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile);
                         if (fs::exists(profile_path) && fs::last_write_time(profile_path) > build_time) {
                             needs_regen = true;
-                            regen_reason = std::format("profile manifest '{}' is newer than build file", profile_path.string());
+                            regen_reason =
+                                std::format("profile manifest '{}' is newer than build file", profile_path.string());
                             catalyst::logger.explain("Build file regeneration required: {}.", regen_reason);
                             break;
                         }
@@ -736,8 +771,7 @@ Result<void> action(const Parse &parse_args) {
                                                    .backend = parse_args.backend,
                                                    .skip_pre_generate = true});
             if (!res) {
-                catalyst::logger.error("Failed to generate build files: {}", res.error());
-                result = std::unexpected(res.error());
+                result = std::unexpected(std::format("Failed to generate build files: {}", res.error()));
                 return;
             }
         }
@@ -745,16 +779,31 @@ Result<void> action(const Parse &parse_args) {
         catalyst::logger.info("Building project.");
         std::vector<std::string> build_command = {generator, "-C", build_dir};
 
-        if (int res = catalyst::processExec(std::move(build_command)).value().get(); res != 0) {
-            catalyst::logger.error("Failed to build project.");
-            result = std::unexpected(std::format("Build process failed. {} exited with code: {}", generator, res));
+        auto exec_res = catalyst::processExecCaptured(std::move(build_command));
+        if (!exec_res) {
+            result =
+                std::unexpected(std::format("Failed to launch build backend '{}': {}", generator, exec_res.error()));
+            return;
+        }
+        if (exec_res->exit_code != 0) {
+            const std::string_view stderr_diag = trimTrailingNewlines(exec_res->stderr_output);
+            const std::string_view stdout_diag = trimTrailingNewlines(exec_res->stdout_output);
+            if (!stderr_diag.empty()) {
+                catalyst::logger.logToFile(LogLevel::ERROR,
+                                           std::format("Build backend '{}' stderr:\n{}", generator, stderr_diag));
+            }
+            if (!stdout_diag.empty()) {
+                catalyst::logger.logToFile(LogLevel::ERROR,
+                                           std::format("Build backend '{}' stdout:\n{}", generator, stdout_diag));
+            }
+            result = std::unexpected(
+                std::format("Build process failed. {} exited with code: {}", generator, exec_res->exit_code));
             return;
         }
 
         catalyst::logger.info("Generating compile commands.");
         if (auto res = generateCompileCommands(build_dir, generator); !res) {
-            catalyst::logger.error("Failed to generate compile commands: {}", res.error());
-            result = res;
+            result = std::unexpected(std::format("Failed to generate compile commands: {}", res.error()));
             return;
         }
 
@@ -773,7 +822,8 @@ Result<void> action(const Parse &parse_args) {
                     "Failed to publish compilation database to {}: {}", stable_compdb.string(), ec.message());
             } else {
                 catalyst::logger.debug("Published compilation database to {}", stable_compdb.string());
-                catalyst::logger.explain("Published compilation database to: '{}'", fs::absolute(stable_compdb).string());
+                catalyst::logger.explain("Published compilation database to: '{}'",
+                                         fs::absolute(stable_compdb).string());
             }
 
             // 2. Project root path (e.g. compile_commands.json)
@@ -793,10 +843,9 @@ Result<void> action(const Parse &parse_args) {
             }
         }
 
-        catalyst::logger.info("Running post-build hooks.");
+        catalyst::logger.debug("Running post-build hooks.");
         if (auto res = hooks::postBuild(config); !res) {
-            catalyst::logger.error("Post-build hook failed: {}", res.error());
-            result = res;
+            result = std::unexpected(std::format("Post-build hook failed: {}", res.error()));
             return;
         }
     };

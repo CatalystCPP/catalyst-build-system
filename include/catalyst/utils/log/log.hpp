@@ -79,6 +79,9 @@ public:
         logImpl(LogLevel::ERROR, message);
     }
 
+    /// Writes a record to the JSONL log file only, without printing to the console.
+    void logToFile(LogLevel level, std::string_view message) const;
+
     /// Explanation record. Formatting is skipped entirely while explanations are disabled.
     template <typename... ArgsT_T> void explain(std::format_string<ArgsT_T...> fmt, ArgsT_T &&...args) const {
         if (!explainEnabled())

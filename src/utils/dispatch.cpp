@@ -36,9 +36,6 @@ void checkRequiredTools() {
     if (!catalyst::utils::os::isCommandInstalled("pkg-config")) {
         catalyst::logger.warn("pkg-config is not installed or not in PATH.");
     }
-    if (!catalyst::utils::os::isCommandInstalled("conan")) {
-        catalyst::logger.warn("conan is not installed or not in PATH.");
-    }
 }
 
 template <typename ParseRes_T>
@@ -113,8 +110,12 @@ int dispatch(const catalyst::CliContext &ctx) {
             return dispatchSubcommand("add local", *ctx.add_local_res, catalyst::add::local::action);
         if (*ctx.add_vcpkg_subc)
             return dispatchSubcommand("add vcpkg", *ctx.add_vcpkg_res, catalyst::add::vcpkg::action);
-        if (*ctx.add_conan_subc)
+        if (*ctx.add_conan_subc) {
+            if (!catalyst::utils::os::isCommandInstalled("conan")) {
+                catalyst::logger.warn("conan is not installed or not in PATH.");
+            }
             return dispatchSubcommand("add conan", *ctx.add_conan_res, catalyst::add::conan::action);
+        }
         return 1;
     }
     if (*ctx.build_subc) {
@@ -153,9 +154,8 @@ int dispatch(const catalyst::CliContext &ctx) {
             return result;
         });
         if (owns_session)
-            catalyst::logger.endExplainSession(exit_code == 0 ? catalyst::ExplainStatus::Success
-                                                              : catalyst::ExplainStatus::Failure,
-                                               first_failure);
+            catalyst::logger.endExplainSession(
+                exit_code == 0 ? catalyst::ExplainStatus::Success : catalyst::ExplainStatus::Failure, first_failure);
         return exit_code;
     }
     if (*ctx.clean_subc) {
@@ -196,6 +196,7 @@ int dispatch(const catalyst::CliContext &ctx) {
         return dispatchSubcommand("install", *ctx.install_res, catalyst::install::action);
     }
     if (*ctx.introspect_subc) {
+        const LogT::ConsoleToStderr console_guard;
         return dispatchSubcommand("introspect", *ctx.introspect_res, catalyst::introspect::action);
     }
     if (*ctx.lock_subc) {
@@ -204,6 +205,7 @@ int dispatch(const catalyst::CliContext &ctx) {
         return dispatchSubcommand("lock", *ctx.lock_res, catalyst::lock::action);
     }
     if (*ctx.run_subc) {
+        const LogT::ConsoleToStderr console_guard;
         checkRequiredTools();
         injectCommon(ctx.run_res->profiles);
         return dispatchSubcommand("run", *ctx.run_res, catalyst::run::action);

@@ -1,5 +1,7 @@
 #include "catalyst/process_exec.hpp"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 #include <expected>
 #include <filesystem>
@@ -213,6 +215,60 @@ ProcessExecutor::processExecStdout(const std::vector<std::string> &args,
     return output;
 }
 
+Result<ProcessOutput>
+ProcessExecutor::processExecCaptured(std::vector<std::string> &&args,
+                                     std::optional<std::string> working_dir,
+                                     std::optional<std::unordered_map<std::string, std::string>> env,
+                                     bool tee_to_console) {
+    if (args.empty()) {
+        return std::unexpected("Cannot execute empty command");
+    }
+
+    std::vector<std::string> local_args = std::move(args);
+    if (local_args[0] == "cob") {
+        if (auto res = ensureEmbeddedCobExtracted(); !res) {
+            return std::unexpected(res.error());
+        }
+        local_args[0] = getEmbeddedCobPath().string();
+    }
+
+    reproc::options options;
+    options.redirect.out.type = reproc::redirect::pipe;
+    options.redirect.err.type = reproc::redirect::pipe;
+
+    std::vector<std::string> env_strings;
+    std::vector<const char *> env_ptrs;
+    configure_opt::workingDir(working_dir, options);
+    configure_opt::env(env, options, env_strings, env_ptrs);
+
+    constexpr std::size_t MAX_CAPTURE_BYTES = 256UZ * 1024UZ;
+    ProcessOutput captured;
+    auto make_sink = [&](std::string &buffer, std::FILE *console_stream) {
+        return [&buffer, console_stream, tee_to_console](
+                   reproc::stream /*stream*/, const uint8_t *data, std::size_t size) -> std::error_code {
+            if (size == 0)
+                return {};
+            if (tee_to_console && console_stream != nullptr) {
+                std::fwrite(data, 1, size, console_stream);
+                std::fflush(console_stream);
+            }
+            if (buffer.size() < MAX_CAPTURE_BYTES) {
+                const std::size_t remaining = MAX_CAPTURE_BYTES - buffer.size();
+                buffer.append(reinterpret_cast<const char *>(data), std::min(size, remaining));
+            }
+            return {};
+        };
+    };
+
+    auto [status, ec] = reproc::run(
+        local_args, options, make_sink(captured.stdout_output, stdout), make_sink(captured.stderr_output, stderr));
+    if (ec) {
+        return std::unexpected(ec.message());
+    }
+    captured.exit_code = status;
+    return captured;
+}
+
 namespace {
 std::shared_ptr<IProcessExecutor> g_executor_owner = std::make_shared<ProcessExecutor>();
 IProcessExecutor *g_executor = g_executor_owner.get();
@@ -238,5 +294,13 @@ Result<std::string> processExecStdout(const std::vector<std::string> &args,
                                       const std::optional<std::string> &working_dir,
                                       const std::optional<std::unordered_map<std::string, std::string>> &env) {
     return getProcessExecutor().processExecStdout(args, working_dir, env);
+}
+
+Result<ProcessOutput> processExecCaptured(std::vector<std::string> &&args,
+                                          std::optional<std::string> working_dir,
+                                          std::optional<std::unordered_map<std::string, std::string>> env,
+                                          bool tee_to_console) {
+    return getProcessExecutor().processExecCaptured(
+        std::move(args), std::move(working_dir), std::move(env), tee_to_console);
 }
 } // namespace catalyst

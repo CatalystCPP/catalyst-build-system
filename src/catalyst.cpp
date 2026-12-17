@@ -28,9 +28,9 @@ int main(int argc, char **argv) {
     if (auto [exit_code, should_return] = catalyst::parseCli(argc, argv, ctx); should_return)
         return exit_code;
 
-    // Keep workspace discovery logs out of doctor's report as well as action logs.
+    // Keep Catalyst diagnostic logs out of stdout for commands whose stdout is user/machine output.
     std::optional<catalyst::LogT::ConsoleToStderr> console_guard;
-    if (*ctx.doctor_subc)
+    if (*ctx.doctor_subc || *ctx.run_subc || *ctx.introspect_subc)
         console_guard.emplace();
     ctx.workspace = catalyst::Workspace::findRoot();
 

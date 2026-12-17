@@ -125,3 +125,26 @@ def test_parallel_rotation(logger_binary, tmp_path):
     for path in generations(tmp_path):
         for line in path.read_text().splitlines():
             json.loads(line)
+
+
+def test_hook_calls_do_not_rotate(logger_binary, tmp_path):
+    parent = run(logger_binary, tmp_path, "parent")
+    for _ in range(5):
+        assert run(logger_binary, tmp_path, "hook-child", CATALYST_HOOK="1",
+                   CATALYST_LOG_PATH=str(parent)) == parent
+    assert len(generations(tmp_path)) == 1
+    assert (tmp_path / ".catalyst.log").samefile(parent)
+    assert '"message":"hook-child"' in parent.read_text()
+
+
+def test_non_tty_disables_ansi_and_jsonl_uses_iso_utc(logger_binary, tmp_path):
+    result = subprocess.run([str(logger_binary), "hello-tty"], cwd=tmp_path,
+                            env=environment(), capture_output=True, text=True, check=True)
+    assert "\x1b[" not in result.stdout
+    assert "\x1b[" not in result.stderr
+    log_path = Path(next(line[5:] for line in result.stdout.splitlines() if line.startswith("PATH=")))
+    records = [json.loads(line) for line in log_path.read_text().splitlines()]
+    assert records
+    for record in records:
+        ts = record["timestamp"]
+        assert ts.endswith("Z") and "T" in ts, f"expected ISO-8601 UTC timestamp, got {ts!r}"

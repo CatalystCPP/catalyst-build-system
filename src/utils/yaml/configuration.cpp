@@ -450,8 +450,8 @@ void mergeHelper(ryml::Tree &composite, const std::string &new_profile_name, rym
         std::string default_val = default_node ? asString(*default_node).value_or("") : "";
 
         if (!current_val.empty() && current_val != incoming_val && current_val != default_val) {
-            catalyst::logger.info("Profile '{}' overrides '{}'", new_profile_name, dotpath);
-            catalyst::logger.debug("'{}': '{}' -> '{}'", dotpath, current_val, incoming_val);
+            catalyst::logger.debug(
+                "Profile '{}' overrides '{}' ('{}' -> '{}')", new_profile_name, dotpath, current_val, incoming_val);
         }
     };
 
@@ -732,9 +732,8 @@ void merge(ryml::Tree &composite, const std::string &profile_name, const fs::pat
             catalyst::logger.debug("Found profile '{}' in CATALYST.yaml", profile_name);
             g_profile_source = fs::absolute(centralized).string();
             if (explainingComposition())
-                catalyst::logger.explain("Loaded profile '{}' from centralized manifest '{}'.",
-                                         profile_name,
-                                         g_profile_source);
+                catalyst::logger.explain(
+                    "Loaded profile '{}' from centralized manifest '{}'.", profile_name, g_profile_source);
             mergeHelper(composite, profile_name, profile);
             return;
         } else if (explainingComposition()) {
@@ -761,7 +760,6 @@ void merge(ryml::Tree &composite, const std::string &profile_name, const fs::pat
                                  profile_name);
 
     if (!fs::exists(profile_path)) {
-        catalyst::logger.error("Profile {} not found in {} or CATALYST.yaml", profile_name, profile_path.string());
         if (explainingComposition())
             catalyst::logger.explain(
                 "Missing profile '{}': file '{}' does not exist and profile is not defined in CATALYST.yaml.",
@@ -775,9 +773,7 @@ void merge(ryml::Tree &composite, const std::string &profile_name, const fs::pat
         throw std::runtime_error(profile_yaml.error());
     g_profile_source = fs::absolute(profile_path).string();
     if (explainingComposition())
-        catalyst::logger.explain("Loaded split manifest '{}' for profile '{}'.",
-                                 g_profile_source,
-                                 profile_name);
+        catalyst::logger.explain("Loaded split manifest '{}' for profile '{}'.", g_profile_source, profile_name);
     mergeHelper(composite, profile_name, profile_yaml->crootref());
 }
 
@@ -819,8 +815,8 @@ Configuration::Configuration(const std::vector<std::string> &profiles, const std
             catalyst::logger.explain(
                 "Resolved artifact type is BINARY: compiles source files into objects and links an executable.");
         } else if (artifact_type == "STATICLIB") {
-            catalyst::logger.explain(
-                "Resolved artifact type is STATICLIB: compiles source files into objects and packages them into an archive.");
+            catalyst::logger.explain("Resolved artifact type is STATICLIB: compiles source files into objects and "
+                                     "packages them into an archive.");
         } else if (artifact_type == "SHAREDLIB") {
             catalyst::logger.explain(
                 "Resolved artifact type is SHAREDLIB: compiles source files into objects and links a shared library.");
@@ -838,7 +834,6 @@ catalyst::utils::yaml::ExplainCompositionGuard::ExplainCompositionGuard(bool ena
 catalyst::utils::yaml::ExplainCompositionGuard::~ExplainCompositionGuard() {
     g_explain_composition = previous;
 }
-
 
 Configuration::Configuration(Configuration &&) noexcept = default;
 
