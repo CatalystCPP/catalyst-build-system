@@ -27,7 +27,7 @@ toolchain:
     executable: "clang++"
     executable_command: "{linker} {objects} -o {output} {ldflags} {lib_dirs} {rpaths} {libs}"
     shared_lib_command: "{linker} -shared {objects} -o {output} {ldflags} {lib_dirs} {rpaths} {libs}"
-    flags: -fuse-ld=mold -flto=full -Wl,-O3 -Wl,--gc-sections -Wl,--icf=safe -Wl,--as-needed -Wl,--no-undefined -Wl,-z,relro,-z,now -Wl,--hash-style=gnu -Wl,--build-id=sha1 -Wl,--strip-all -static
+    flags: -fuse-ld=lld -flto=full -Wl,-O3 -Wl,--gc-sections -Wl,--icf=safe -Wl,--as-needed -Wl,--no-undefined -Wl,-z,relro,-z,now -Wl,--hash-style=gnu -Wl,--build-id=sha1 -Wl,--strip-all -static
   archiver:
     executable: "ar"
     command: "{archiver} rcs {output} {objects}"
