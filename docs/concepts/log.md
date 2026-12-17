@@ -10,6 +10,8 @@ By default, Catalyst prints `INFO`, `WARN`, and `ERROR` messages to the standard
 YYYY-MM-DD HH:MM:SS [LEVEL] message
 ```
 
+Console timestamps use **local time** so terminal output matches your system clock and build backend messages.
+
 Each log level has a corresponding color to make scanning the console output easier:
 * **DEBUG:** Purple (Requires verbose logging to be enabled)
 * **INFO:** Blue
@@ -35,7 +37,7 @@ directory or while another top-level build runs. A standalone machine call witho
 path appends to the latest local log. Each process still writes its own session markers.
 OS locks protect active generations and serialize rotation; crashes release these locks automatically.
 
-This file is structured using JSON lines (JSONL), making it easy to parse and analyze with standard log management tools.
+This file is structured using JSON lines (JSONL), making it easy to parse and analyze with standard log management tools. All timestamps in JSONL log files are recorded in **ISO 8601 UTC** format (with a trailing `Z`, e.g., `2025-11-07T07:59:19.737516723Z`) for unambiguous cross-machine correlation.
 
 ### Session Events
 
@@ -45,8 +47,8 @@ This file is structured using JSON lines (JSONL), making it easy to parse and an
 A logging session records when it begins and ends using specific events:
 
 ```json
-{"event":"begin_session","timestamp":"2025-11-07 07:59:35.537603465"}
-{"event":"end_session","timestamp":"2025-11-07 09:39:19.741159607"}
+{"event":"begin_session","timestamp":"2025-11-07T07:59:35.537603465Z"}
+{"event":"end_session","timestamp":"2025-11-07T09:39:19.741159607Z"}
 ```
 
 #### Uniform Log Events
@@ -54,8 +56,8 @@ A logging session records when it begins and ends using specific events:
 When built with `uniform_logs`, Catalyst emits the session markers as standard `DEBUG` entries:
 
 ```json
-{"timestamp":"2025-11-07 07:59:19.735891738","level":"DEBUG","message":"begin session"}
-{"timestamp":"2025-11-07 07:59:19.735891738","level":"DEBUG","message":"end session"}
+{"timestamp":"2025-11-07T07:59:19.735891738Z","level":"DEBUG","message":"begin session"}
+{"timestamp":"2025-11-07T07:59:19.735891738Z","level":"DEBUG","message":"end session"}
 ```
 
 ### Log Entries
@@ -63,10 +65,10 @@ When built with `uniform_logs`, Catalyst emits the session markers as standard `
 Standard log entries contain the timestamp, level, and message:
 
 ```json
-{"timestamp":"2025-11-07 07:59:19.737516723","level":"INFO","message":"Test subcommand invoked."}
-{"timestamp":"2025-11-07 07:59:19.735891738","level":"DEBUG","message":"catalyst test "}
-{"timestamp":"2025-11-07 07:59:19.740866298","level":"ERROR","message":"Command exited with code: 32512"}
-{"timestamp":"2025-12-22 13:40:53.874982115","level":"WARN","message":"Could not find library directory for vcpkg package 'reproc' at: /home/user/dev/vcpkg/packages/reproc_x64-linux/lib"}
+{"timestamp":"2025-11-07T07:59:19.737516723Z","level":"INFO","message":"Test subcommand invoked."}
+{"timestamp":"2025-11-07T07:59:19.735891738Z","level":"DEBUG","message":"catalyst test "}
+{"timestamp":"2025-11-07T07:59:19.740866298Z","level":"ERROR","message":"Command exited with code: 32512"}
+{"timestamp":"2025-12-22T13:40:53.874982115Z","level":"WARN","message":"Could not find library directory for vcpkg package 'reproc' at: /home/user/dev/vcpkg/packages/reproc_x64-linux/lib"}
 ```
 
 The structured JSON format ensures that even complex events are safely encapsulated and easy to interpret programmatically.
@@ -79,8 +81,8 @@ The structured JSON format ensures that even complex events are safely encapsula
 When built with the `log_machine_info` feature flag, Catalyst includes the system `hostname` and process ID (`pid`) in all JSON output, including session markers and standard log entries:
 
 ```json
-{"event":"begin_session","timestamp":"2026-04-08 21:10:58.527000000","hostname":"dev-workstation","pid":10425}
-{"timestamp":"2026-04-08 21:10:58.527553448","level":"INFO","message":"Test subcommand invoked.","hostname":"dev-workstation","pid":10425}
+{"event":"begin_session","timestamp":"2026-04-08T21:10:58.527000000Z","hostname":"dev-workstation","pid":10425}
+{"timestamp":"2026-04-08T21:10:58.527553448Z","level":"INFO","message":"Test subcommand invoked.","hostname":"dev-workstation","pid":10425}
 ```
 
 ## Explanation Logging (`catalyst build --explain`)

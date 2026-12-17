@@ -74,7 +74,7 @@ Defines the metadata and command templates Catalyst will use during generation.
 | `clang_modules` | List of Strings | `[".cppm", ".cxxm"]` | List of C++ module interface extensions that do not need explicit compiler flags to specify the module compilation type. |
 | `bmi` | String | `.pcm` | Compiled binary module interface (BMI) extension. |
 | `library_scan` | List of Strings | Platform specific | Library extensions used to scan for vcpkg/dependency libraries (Windows defaults to `[".lib"]`; macOS defaults to `[".a", ".dylib"]`; others default to `[".a", ".so"]`). |
-| `shell_scripts` | List of Strings | `[".bat", ".cmd"]` | Windows batch/shell script extensions to search when resolving paths for command executables. |
+| `shell_scripts` | List of Strings | Platform specific | Shell/batch script extensions to search when resolving paths for command executables (Windows defaults to `[".bat", ".cmd"]`; POSIX/Linux/macOS default to `[".sh"]`). |
 
 ### `toolchain.flags`
 
@@ -240,9 +240,9 @@ For flag fields (e.g. `compiler.c.flags`, `compiler.cxx.flags`, `linker.flags`),
 
 ### Path Resolution
 
-The `extends` path is resolved relative to the directory of the file that declares it, not the current
-working directory. This allows a set of toolchain files to remain relative to each other even if
-the build runs from a different directory. Absolute paths are used verbatim.
+- **`manifest.toolchain`** is resolved relative to the declaring package directory (where `catalyst.yaml` / `CATALYST.yaml` lives). For example, `manifest.toolchain: ../tc_base.yaml` inside a workspace member resolves to the workspace root's `tc_base.yaml`.
+- **`toolchain.extends`** is resolved relative to the directory of the toolchain file that declares it, not the current working directory. This allows a set of toolchain files to remain relative to each other even if the build runs from a different directory.
+- Absolute paths in either field are used verbatim.
 
 ### Validation
 

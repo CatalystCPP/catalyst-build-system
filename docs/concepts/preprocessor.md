@@ -20,7 +20,12 @@ These macros are automatically defined by Catalyst during compilation.
     the command line (`-f`/`--features`).
 
 Features defined in the `features:` block of your manifest map directly to preprocessor macros named
-`FF_<project>__<feature>`, where `<project>` is `manifest.name`.
+`FF_<project>__<feature>`, where `<project>` is `manifest.name` sanitized for C/C++ preprocessor identifiers
+(non-alphanumeric characters such as hyphens `-` are replaced with underscores `_`, e.g., `my-app` becomes `FF_my_app__<feature>`).
+
+!!! warning
+
+    Because the macro prefix depends on `manifest.name`, avoid overriding `manifest.name` in overlay profiles such as `test` if your code checks `FF_<project>__<feature>` macros. Changing `manifest.name` changes the prefix and can cause `#if` checks referencing the original name to evaluate as undefined/false.
 
 Every declared flag is always defined: a disabled boolean is emitted as `0`, not left undefined.
 Because every valid flag is defined, compiling with `-Wundef` catches typos like

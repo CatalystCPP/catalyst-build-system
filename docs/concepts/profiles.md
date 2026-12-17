@@ -74,8 +74,12 @@ meta: null  # Removes 'meta' section entirely
 ## Reserved Profiles
 
 - **`common`**: The base profile (`catalyst.yaml`).
-- **`test`**: Default test profile used by `catalyst test` (`catalyst_test.yaml`). Composed by default as `common test`, but can be customized or overridden via `catalyst test -p, --profiles <profiles...>`. For example, `catalyst test -p release` composes `common release`.
+- **`test`**: Default test profile used by `catalyst test` (`catalyst_test.yaml`). Composed by default as `common test`, but can be customized or overridden via `catalyst test -p, --profiles <profiles...>`. For example, `catalyst test -p release` composes `common release`. See [`catalyst test`](../cli/test.md#setting-up-a-test-profile) for complete binary and library test setup examples.
 - **`bench`**: Automatically used by `catalyst bench` (`catalyst_bench.yaml`).
+
+!!! warning "Feature macros and `manifest.name` in `test`"
+
+    Avoid overriding `manifest.name` inside the `test` profile if your project uses `features:`. Feature flag macros are prefixed with `FF_<name>__` (with non-identifier characters such as hyphens `-` sanitized to `_`), so renaming `manifest.name` changes every `FF_<name>__` macro name and can silently disable feature-gated code or tests. Because composed profiles build into separate output directories (`build/common-test/`), you do not need to rename the target to isolate test builds.
 
 ## Centralized Definition
 
@@ -89,8 +93,11 @@ When `CATALYST.yaml` is present, Catalyst loads profiles from it first. If a req
 ```yaml
 common:
   manifest:
-    name: my-app
+    name: my_app
     version: 1.0.0
+    dirs:
+      include: [include]
+      source: [src]
 
 debug:
   manifest:
@@ -102,5 +109,7 @@ release:
 
 test:
   manifest:
-    name: my-app-tests
+    type: BINARY
+    dirs:
+      source: [tests]
 ```
