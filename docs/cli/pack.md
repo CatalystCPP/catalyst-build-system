@@ -49,8 +49,10 @@ The `pack` subcommand uses several fields from the `manifest` section of your `c
 - `author`: The project author.
 - `maintainer`: The DEB/RPM contact (`CPACK_PACKAGE_CONTACT`). Falls back to `author`; if neither is set, a placeholder (`Unknown <unknown@example.com>`) is written, so set one before publishing.
 - `vendor`: The package vendor. Defaults to `Catalyst`.
-- `license_file`: Path to the license file to be included in the package.
-- `readme_file`: Path to the readme file to be included in the package.
+- `license_file`: Path to the license file to be included in the package (placed at the archive root for `TGZ`/`ZIP`, or under `usr/share/doc/<name>` for `DEB`/`RPM`).
+- `readme_file`: Path to the readme file to be included in the package (placed at the archive root for `TGZ`/`ZIP`, or under `usr/share/doc/<name>` for `DEB`/`RPM`).
+
+`DEB` and `RPM` packages stage artifacts under the standard `/usr` prefix (`usr/bin`, `usr/lib`, `usr/include`, `usr/share/doc/<name>`).
 
 ## Examples
 

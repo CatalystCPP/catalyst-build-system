@@ -4,7 +4,7 @@
 Add a dependency.
 
 
-catalyst add [OPTIONS] [SUBCOMMANDS]
+catalyst add [OPTIONS] [SUBCOMMAND]
 
 
 OPTIONS:

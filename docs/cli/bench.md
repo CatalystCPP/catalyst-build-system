@@ -9,8 +9,7 @@ catalyst bench [OPTIONS]
 
 OPTIONS:
   -h,     --help              Print this help message and exit
-  -f,     --features TEXT [{}]  ... 
-                              Feature overrides forwarded to the automatic build.
+  -f,     --features TEXT ... Features to enable.
   -P,     --params TEXT ...   Params to pass to the bench executable.
   -r,     --rebuild [0]       Force rebuild before benchmarking.
           --no-build [0]      Skip building before benchmarking.
