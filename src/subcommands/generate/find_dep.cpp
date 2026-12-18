@@ -34,5 +34,6 @@ auto catalyst::generate::findDep(const std::string &build_dir,
     if (*source_type == "custom") {
         return findCustom(dep, tc);
     }
-    return std::unexpected(std::format("Unkown source_type: {}", *source_type));
+    return std::unexpected(std::format(
+        "Unknown source_type: '{}'. Valid source types are: local, system, vcpkg, git, conan, custom.", *source_type));
 }

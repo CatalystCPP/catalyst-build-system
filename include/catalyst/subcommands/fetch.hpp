@@ -1,5 +1,6 @@
 #pragma once
 #include <expected>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -15,7 +16,10 @@ namespace catalyst::fetch {
 struct Parse {
     std::vector<std::string> profiles;
     std::optional<Workspace> workspace;
-    bool local_only = false; ///< Incrementally check local builds without refetching external packages.
+    bool local_only = false;    ///< Incrementally check local builds without refetching external packages.
+    bool force_rebuild = false; ///< Propagate --force-rebuild to local/git Catalyst dependencies.
+    bool regen = false;         ///< Propagate --regen to local/git Catalyst dependencies.
+    std::filesystem::path executable_path{"catalyst"};
 };
 
 std::pair<CLI::App *, std::unique_ptr<Parse>> parse(CLI::App &app);

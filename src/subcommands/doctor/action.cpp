@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -289,16 +290,15 @@ void checkBuildDirectory(Report &report, const yaml::Configuration &config) {
         report.add("build.compile_commands", Status::Ok, "Compilation database is present (freshness not checked)");
 }
 
-void checkLocalDependency(Report &report, ryml::ConstNodeRef dependency, std::string_view name) {
-    const auto path = yaml::asString(yaml::child(dependency, "path"));
-    if (!path || path->empty())
+void checkLocalDependencyPath(Report &report, std::string_view path, std::string_view name) {
+    if (path.empty())
         return; // The caller reports missing required fields.
-    if (!fs::is_directory(*path))
+    if (!fs::is_directory(path))
         report.add("dependencies.local",
                    Status::Error,
-                   std::format("Local dependency '{}' directory is unavailable: {}", name, *path),
+                   std::format("Local dependency '{}' directory is unavailable: {}", name, path),
                    "Correct the path or check out the local dependency.");
-    else if (!fs::exists(fs::path{*path} / "CATALYST.yaml") && !fs::exists(fs::path{*path} / "catalyst.yaml"))
+    else if (!fs::exists(fs::path{path} / "CATALYST.yaml") && !fs::exists(fs::path{path} / "catalyst.yaml"))
         report.add(
             "dependencies.local", Status::Error, std::format("Local dependency '{}' has no Catalyst manifest", name));
     else
@@ -315,6 +315,7 @@ void checkDependencies(Report &report, const yaml::Configuration &config) {
         report.add("dependencies.shape", Status::Error, "dependencies must be a sequence");
         return;
     }
+    const auto workspace = catalyst::Workspace::findRoot();
     std::unordered_set<std::string> tools;
     bool remote = false;
     for (const auto dependency : dependencies.children()) {
@@ -333,8 +334,18 @@ void checkDependencies(Report &report, const yaml::Configuration &config) {
                            std::format("Dependency '{}' requires '{}'", *name, field));
         };
         if (*source == "local") {
-            require_field("path");
-            checkLocalDependency(report, dependency, *name);
+            const auto path = yaml::asString(yaml::child(dependency, "path"));
+            if (!path || path->empty()) {
+                if (workspace) {
+                    if (auto member = workspace->findPackage(*name)) {
+                        checkLocalDependencyPath(report, member->path.string(), *name);
+                        continue;
+                    }
+                }
+                require_field("path");
+            } else {
+                checkLocalDependencyPath(report, *path, *name);
+            }
         } else if (*source == "git") {
             require_field("url");
             require_field("version");
@@ -385,7 +396,6 @@ void checkDependencies(Report &report, const yaml::Configuration &config) {
     for (const auto &tool : sorted_tools)
         checkTool(report, "dependencies.tool", tool);
     if (remote) {
-        const auto workspace = catalyst::Workspace::findRoot();
         const fs::path lock = workspace ? workspace->getRoot() / "catalyst.lock" : fs::path{"catalyst.lock"};
         if (!fs::is_regular_file(lock))
             report.add("dependencies.lock",
@@ -416,6 +426,124 @@ void checkBackend(Report &report, const yaml::Configuration &config, const Parse
         report.add("build.backend", Status::Ok, "COB backend is bundled with Catalyst");
     else
         checkTool(report, "build.backend", backend == "ninja" ? "ninja" : "make");
+}
+
+bool hasModuleInterfaceFiles(const yaml::Configuration &config, const catalyst::toolchain::ToolchainDef &tc) {
+    auto directories = config.getStringVector("manifest.dirs.source");
+    if (!directories)
+        return false;
+    for (const auto &directory : *directories) {
+        std::error_code ec;
+        if (!fs::is_directory(directory, ec) || ec)
+            continue;
+        for (const auto &entry :
+             fs::recursive_directory_iterator(directory, fs::directory_options::skip_permission_denied, ec)) {
+            if (ec)
+                break;
+            std::error_code file_ec;
+            if (entry.is_regular_file(file_ec) && !file_ec
+                && catalyst::generate::modules::isInterfaceExtension(entry.path(), tc)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void checkWorkspace(Report &report) {
+    const auto workspace = catalyst::Workspace::findRoot();
+    if (!workspace) {
+        report.add("workspace.manifest",
+                   Status::Error,
+                   "Failed to parse WORKSPACE.yaml",
+                   "Fix WORKSPACE.yaml syntax so it defines a mapping of workspace members.");
+        return;
+    }
+
+    const auto &members = workspace->getMembers();
+    if (members.empty()) {
+        report.add("workspace.members",
+                   Status::Warning,
+                   "WORKSPACE.yaml defines no members",
+                   "Add at least one member mapping to WORKSPACE.yaml.");
+        return;
+    }
+
+    report.add("workspace.manifest",
+               Status::Ok,
+               std::format("Workspace root '{}' with {} member(s)", workspace->getRoot().string(), members.size()));
+
+    std::unordered_map<std::string, std::string> canonical_paths;
+    std::unordered_map<std::string, std::vector<std::string>> member_deps;
+    std::unordered_map<std::string, std::string> member_id_to_name;
+
+    std::vector<std::string> sorted_keys;
+    sorted_keys.reserve(members.size());
+    for (const auto &[key, _] : members)
+        sorted_keys.push_back(key);
+    std::ranges::sort(sorted_keys);
+
+    for (const auto &key : sorted_keys) {
+        const auto &member = members.at(key);
+        std::error_code ec;
+        if (!fs::is_directory(member.path, ec) || ec) {
+            report.add("workspace.member",
+                       Status::Error,
+                       std::format("Workspace member '{}' path is unavailable: {}", key, member.path.string()),
+                       "Correct the member path in WORKSPACE.yaml or create the member directory.");
+            continue;
+        }
+        if (!fs::exists(member.path / "CATALYST.yaml", ec) && !fs::exists(member.path / "catalyst.yaml", ec)) {
+            report.add("workspace.member",
+                       Status::Error,
+                       std::format("Workspace member '{}' has no Catalyst manifest at {}", key, member.path.string()),
+                       "Add catalyst.yaml or CATALYST.yaml in the member directory.");
+            continue;
+        }
+
+        const fs::path canonical = fs::weakly_canonical(member.path, ec);
+        const std::string canonical_str =
+            !ec ? canonical.string() : fs::absolute(member.path).lexically_normal().string();
+        if (auto [it, inserted] = canonical_paths.emplace(canonical_str, key); !inserted) {
+            report.add(
+                "workspace.member",
+                Status::Error,
+                std::format("Workspace member '{}' shares path '{}' with member '{}'", key, canonical_str, it->second),
+                "Ensure each workspace member points to a distinct package directory.");
+            continue;
+        }
+
+        try {
+            std::vector<std::string> profiles = member.profiles;
+            if (profiles.empty())
+                profiles.emplace_back("common");
+            yaml::Configuration member_cfg(profiles, member.path);
+            const std::string pkg_name = member_cfg.getString("manifest.name").value_or(key);
+            member_id_to_name[key] = pkg_name;
+            auto &deps_vec = member_deps[pkg_name];
+            if (auto deps = yaml::child(member_cfg.rootRef(), "dependencies"); deps.readable() && deps.is_seq()) {
+                for (auto dep : deps.children()) {
+                    if (auto dep_name = yaml::asString(yaml::child(dep, "name")))
+                        deps_vec.push_back(*dep_name);
+                }
+            }
+            report.add("workspace.member",
+                       Status::Ok,
+                       std::format("Workspace member '{}' ('{}') at {}", key, pkg_name, member.path.string()));
+        } catch (const std::exception &error) {
+            report.add("workspace.member",
+                       Status::Error,
+                       std::format("Workspace member '{}' configuration failed to load: {}", key, error.what()),
+                       "Fix the member's manifest or profiles in WORKSPACE.yaml.");
+        }
+    }
+
+    if (auto cycle = catalyst::Workspace::resolveDependencyOrder(member_deps, member_id_to_name)) {
+        report.add("workspace.dependencies",
+                   Status::Error,
+                   std::format("Circular workspace dependency detected: {}", *cycle),
+                   "Break the dependency cycle between workspace members.");
+    }
 }
 
 void checkConfiguration(Report &report, const yaml::Configuration &config, const Parse &args) {
@@ -461,6 +589,9 @@ void checkConfiguration(Report &report, const yaml::Configuration &config, const
                     const auto end = launcher->find_first_of(" \t");
                     checkTool(report, "toolchain.launcher", launcher->substr(0, end));
                 }
+            if (hasModuleInterfaceFiles(config, *resolved)) {
+                checkTool(report, "toolchain.module_scanner", "clang-scan-deps");
+            }
         }
     }
     auto features = catalyst::generate::resolveFeatureFlags(config, args.enabled_features);
@@ -530,9 +661,16 @@ void printReport(const Report &report, const Parse &args, bool healthy) {
 Result<void> action(const Parse &args) {
     Report report;
     try {
-        if (checkProfiles(report, args.profiles)) {
-            yaml::Configuration config(args.profiles);
-            checkConfiguration(report, config, args);
+        const bool has_workspace_file = fs::exists("WORKSPACE.yaml");
+        const bool has_package_manifest = fs::exists("CATALYST.yaml") || fs::exists("catalyst.yaml");
+        if (has_workspace_file) {
+            checkWorkspace(report);
+        }
+        if (!has_workspace_file || has_package_manifest) {
+            if (checkProfiles(report, args.profiles)) {
+                yaml::Configuration config(args.profiles);
+                checkConfiguration(report, config, args);
+            }
         }
     } catch (const std::exception &error) {
         report.add("configuration.inspect",

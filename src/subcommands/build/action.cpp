@@ -49,8 +49,8 @@ struct BuildFailureGuard {
         if (!result) {
             catalyst::logger.explain("Build failed: '{}'. Invoking on-build-failure hook.", result.error());
             if (auto hook_res = hooks::onBuildFailure(config); !hook_res) {
-                catalyst::logger.explain("on-build-failure hook failed: '{}' (original error: '{}')", hook_res.error(),
-                                         result.error());
+                catalyst::logger.explain(
+                    "on-build-failure hook failed: '{}' (original error: '{}')", hook_res.error(), result.error());
                 catalyst::logger.error("on_build_failure hook failed: {}", hook_res.error());
                 result =
                     std::unexpected(result.error() + "\nAdditionally, the on_build_failure hook failed with error: "
@@ -70,10 +70,49 @@ struct PackageInfo {
 
 struct WorkspaceBuildGraph {
     std::unordered_map<std::string, PackageInfo> packages;
+    std::unordered_map<std::string, std::string> member_id_to_package;
     std::vector<std::string> build_order;
 };
 
-enum class VisitState : std::uint8_t { Unvisited, Visiting, Visited };
+fs::path canonicalOrAbsolute(const fs::path &path) {
+    std::error_code ec;
+    fs::path canonical = fs::weakly_canonical(path, ec);
+    if (!ec)
+        return canonical;
+    return fs::absolute(path, ec).lexically_normal();
+}
+
+bool isWorkspaceVisited(const fs::path &ws_root) {
+    const char *visited_env = std::getenv("CATALYST_WORKSPACE_VISITED");
+    if (!visited_env || *visited_env == '\0')
+        return false;
+    const fs::path target = canonicalOrAbsolute(ws_root);
+    std::string_view view{visited_env};
+    size_t start = 0;
+    while (start < view.size()) {
+        size_t end = view.find(':', start);
+        if (end == std::string_view::npos)
+            end = view.size();
+        std::string_view segment = view.substr(start, end - start);
+        if (!segment.empty()) {
+            std::error_code ec;
+            if (fs::equivalent(fs::path(segment), target, ec) || (!ec && segment == target.string()))
+                return true;
+            if (canonicalOrAbsolute(fs::path(segment)) == target)
+                return true;
+        }
+        start = end + 1;
+    }
+    return false;
+}
+
+std::string appendWorkspaceVisited(const fs::path &ws_root) {
+    const std::string target = canonicalOrAbsolute(ws_root).string();
+    const char *visited_env = std::getenv("CATALYST_WORKSPACE_VISITED");
+    if (!visited_env || *visited_env == '\0')
+        return target;
+    return std::string{visited_env} + ":" + target;
+}
 
 std::vector<std::string> workspaceProfiles(const WorkspaceMember &member, const Parse &args) {
     if (args.profiles.empty() || (args.profiles.size() == 1 && args.profiles.front() == "common"))
@@ -105,7 +144,9 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
             }
             const std::string &name = *name_opt;
             catalyst::logger.explain("Discovered workspace member '{}' at '{}' (configured profiles: [{}]).",
-                                     name, member.path.string(), join_vec(profiles));
+                                     name,
+                                     member.path.string(),
+                                     join_vec(profiles));
 
             PackageInfo info;
             info.name = name;
@@ -116,8 +157,8 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
                 deps.readable() && deps.is_seq()) {
                 for (ryml::ConstNodeRef dep : deps.children()) {
                     if (auto dep_name = yaml::asString(yaml::child(dep, "name"))) {
-                        catalyst::logger.explain("Workspace dependency edge: member '{}' declares dependency on '{}'.",
-                                                 name, *dep_name);
+                        catalyst::logger.explain(
+                            "Workspace dependency edge: member '{}' declares dependency on '{}'.", name, *dep_name);
                         info.dependencies.push_back(std::move(*dep_name));
                     }
                 }
@@ -125,6 +166,7 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
             if (!graph.packages.emplace(name, std::move(info)).second) {
                 return std::unexpected(std::format("Workspace contains multiple members named '{}'.", name));
             }
+            graph.member_id_to_package[key] = name;
         } catch (const std::exception &e) {
             return std::unexpected(std::format("Failed to load config for workspace member '{}': {}", key, e.what()));
         } catch (...) {
@@ -132,38 +174,14 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
         }
     }
 
-    std::unordered_map<std::string, VisitState> states;
-    std::vector<std::string> active_path;
-    std::function<Result<void>(const std::string &)> visit = [&](const std::string &package_name) -> Result<void> {
-        const VisitState state = states[package_name];
-        if (state == VisitState::Visited)
-            return {};
-        if (state == VisitState::Visiting) {
-            auto cycle_start = std::ranges::find(active_path, package_name);
-            std::string cycle;
-            for (auto it = cycle_start; it != active_path.end(); ++it)
-                cycle += (cycle.empty() ? "" : " -> ") + *it;
-            cycle += " -> " + package_name;
-            return std::unexpected("Circular workspace dependency detected: " + cycle);
-        }
-
-        states[package_name] = VisitState::Visiting;
-        active_path.push_back(package_name);
-        for (const auto &dependency : graph.packages.at(package_name).dependencies) {
-            if (graph.packages.contains(dependency)) {
-                if (auto result = visit(dependency); !result)
-                    return result;
-            }
-        }
-        active_path.pop_back();
-        states[package_name] = VisitState::Visited;
-        graph.build_order.push_back(package_name);
-        return {};
-    };
-
-    for (const auto &package : graph.packages) {
-        if (auto result = visit(package.first); !result)
-            return std::unexpected(result.error());
+    std::unordered_map<std::string, std::vector<std::string>> dependency_map;
+    dependency_map.reserve(graph.packages.size());
+    for (const auto &[pkg_name, pkg_info] : graph.packages) {
+        dependency_map.emplace(pkg_name, pkg_info.dependencies);
+    }
+    if (auto cycle =
+            Workspace::resolveDependencyOrder(dependency_map, graph.member_id_to_package, &graph.build_order)) {
+        return std::unexpected("Circular workspace dependency detected: " + *cycle);
     }
 
     catalyst::logger.explain("Workspace topological build order: [{}]", join_vec(graph.build_order, " -> "));
@@ -180,18 +198,28 @@ Result<std::unordered_set<std::string>> workspaceTargets(const WorkspaceBuildGra
         catalyst::logger.explain("Workspace target selection: all {} package(s) selected.", targets.size());
         return targets;
     }
-    if (!graph.packages.contains(requested_package))
-        return std::unexpected("Package " + requested_package + " not found in workspace.");
+    std::string target_package = requested_package;
+    if (!graph.packages.contains(target_package)) {
+        if (auto it = graph.member_id_to_package.find(requested_package); it != graph.member_id_to_package.end()) {
+            target_package = it->second;
+        } else {
+            return std::unexpected("Package " + requested_package + " not found in workspace.");
+        }
+    }
 
     std::unordered_set<std::string> targets;
     std::function<void(const std::string &)> add_with_dependencies = [&](const std::string &package_name) -> void {
         if (!targets.insert(package_name).second)
             return;
-        for (const auto &dependency : graph.packages.at(package_name).dependencies)
-            if (graph.packages.contains(dependency))
+        for (const auto &dependency : graph.packages.at(package_name).dependencies) {
+            if (graph.packages.contains(dependency)) {
                 add_with_dependencies(dependency);
+            } else if (auto it = graph.member_id_to_package.find(dependency); it != graph.member_id_to_package.end()) {
+                add_with_dependencies(it->second);
+            }
+        }
     };
-    add_with_dependencies(requested_package);
+    add_with_dependencies(target_package);
 
     std::string target_names;
     std::string excluded_names;
@@ -206,8 +234,11 @@ Result<std::unordered_set<std::string>> workspaceTargets(const WorkspaceBuildGra
             excluded_names += name;
         }
     }
-    catalyst::logger.explain("Workspace target selection: requested package '{}', dependency closure: [{}], excluded members: [{}]",
-                             requested_package, target_names, excluded_names);
+    catalyst::logger.explain(
+        "Workspace target selection: requested package '{}', dependency closure: [{}], excluded members: [{}]",
+        requested_package,
+        target_names,
+        excluded_names);
     return targets;
 }
 
@@ -232,11 +263,15 @@ std::vector<std::string> workspaceMemberBuildCommand(const Parse &args) {
     return command;
 }
 
-Result<void> buildWorkspaceMember(const PackageInfo &package, Parse args) {
+Result<void> buildWorkspaceMember(const PackageInfo &package, const fs::path &workspace_root, Parse args) {
     args.profiles = workspaceProfiles(package.member, args);
 
     catalyst::logger.info("Building workspace member: {}", package.name);
-    std::unordered_map<std::string, std::string> environment{{"CATALYST_MACHINE", "1"}};
+    std::unordered_map<std::string, std::string> environment{
+        {"CATALYST_MACHINE", "1"},
+        {"CATALYST_WORKSPACE_MEMBER_BUILD", "1"},
+        {"CATALYST_WORKSPACE_VISITED", appendWorkspaceVisited(workspace_root)},
+    };
     if (catalyst::logger.getVerboseLogging())
         environment["CATALYST_VERBOSE"] = "1";
     std::unordered_map<std::string, std::string> child_env;
@@ -284,10 +319,8 @@ Result<void> buildWorkspaceMember(const PackageInfo &package, Parse args) {
                     continue;
                 const auto &member = graph.packages.at(dependency_name).member;
                 const auto scheduled_profiles = workspaceProfiles(member, args);
-                auto requested_profiles =
-                    yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{});
-                if (requested_profiles.empty())
-                    requested_profiles.emplace_back("common");
+                auto requested_profiles = Workspace::resolveDependencyProfiles(
+                    yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{}), member);
                 yaml::Configuration scheduled(scheduled_profiles, member.path);
                 yaml::Configuration requested(requested_profiles, member.path);
                 auto actual_features = generate::resolveFeatureFlags(scheduled, args.enabled_features);
@@ -335,6 +368,7 @@ Result<void> buildWorkspaceMember(const PackageInfo &package, Parse args) {
 
 Result<void> buildWorkspace(const WorkspaceBuildGraph &graph,
                             const std::unordered_set<std::string> &targets,
+                            const fs::path &workspace_root,
                             const Parse &parse_args) {
     using BuildFuture = std::shared_future<Result<void>>;
     std::unordered_map<std::string, BuildFuture> futures;
@@ -355,8 +389,9 @@ Result<void> buildWorkspace(const WorkspaceBuildGraph &graph,
         if (!has_prereq)
             independent_pkgs.push_back(pkg);
     }
-    catalyst::logger.explain("Workspace concurrency planning: independent packages eligible to build concurrently: [{}]",
-                             join_vec(independent_pkgs));
+    catalyst::logger.explain(
+        "Workspace concurrency planning: independent packages eligible to build concurrently: [{}]",
+        join_vec(independent_pkgs));
 
     for (const auto &package_name : graph.build_order) {
         if (!targets.contains(package_name))
@@ -373,16 +408,16 @@ Result<void> buildWorkspace(const WorkspaceBuildGraph &graph,
             auto future =
                 std::async(
                     std::launch::async,
-                    [package,
-                     args = parse_args,
-                     dependencies = std::move(dependency_futures)]() mutable -> Result<void> {
+                    [package, workspace_root, args = parse_args, dependencies = std::move(dependency_futures)]() mutable
+                        -> Result<void> {
                         try {
                             for (const auto &[dependency_name, dependency_future] : dependencies) {
                                 const Result<void> &dependency_result = dependency_future.get();
                                 if (!dependency_result) {
                                     catalyst::logger.explain(
                                         "Workspace member '{}' skipped because prerequisite '{}' failed.",
-                                        package.name, dependency_name);
+                                        package.name,
+                                        dependency_name);
                                     return std::unexpected(std::format(
                                         "Workspace member '{}' was not built because dependency '{}' failed: "
                                         "{}",
@@ -391,7 +426,7 @@ Result<void> buildWorkspace(const WorkspaceBuildGraph &graph,
                                         dependency_result.error()));
                                 }
                             }
-                            return buildWorkspaceMember(package, std::move(args));
+                            return buildWorkspaceMember(package, workspace_root, std::move(args));
                         } catch (const std::exception &error) {
                             return std::unexpected(std::format(
                                 "Workspace member '{}' build threw an exception: {}", package.name, error.what()));
@@ -494,7 +529,8 @@ Result<void> generateCompileCommands(const fs::path &build_dir, const std::strin
         return {};
     }
     if (generator == "gmake" || generator == "make") {
-        catalyst::logger.explain("Compilation database was not created: automatic generation is not supported for Makefiles.");
+        catalyst::logger.explain(
+            "Compilation database was not created: automatic generation is not supported for Makefiles.");
         catalyst::logger.warn("Automatic compile commands generation is not supported for Makefiles. Skipping.");
     }
     return {}; // don't fail if we don't know how to generate compile commands for this generator, it's not critical
@@ -545,11 +581,15 @@ Result<void> action(const Parse &parse_args) {
         catalyst::logger.explain("Working directory: '{}'.", fs::current_path().string());
         catalyst::logger.explain("Invocation arguments: {}", catalyst::build::describe(parse_args));
 
-        static constexpr std::array<const char *, 9> s_allowlisted_env = {
-            "CATALYST_HOOK", "CATALYST_HOOK_NAME", "CATALYST_WORKSPACE_ROOT",
-            "CATALYST_PROFILES", "CATALYST_FEATURES", "CATALYST_BUILD_DIR",
-            "CATALYST_INTROSPECT_FILE", "CATALYST_MACHINE", "CATALYST_VERBOSE"
-        };
+        static constexpr std::array<const char *, 9> s_allowlisted_env = {"CATALYST_HOOK",
+                                                                          "CATALYST_HOOK_NAME",
+                                                                          "CATALYST_WORKSPACE_ROOT",
+                                                                          "CATALYST_PROFILES",
+                                                                          "CATALYST_FEATURES",
+                                                                          "CATALYST_BUILD_DIR",
+                                                                          "CATALYST_INTROSPECT_FILE",
+                                                                          "CATALYST_MACHINE",
+                                                                          "CATALYST_VERBOSE"};
         std::vector<std::string> env_entries;
         for (const char *var : s_allowlisted_env) {
             if (const char *val = std::getenv(var)) {
@@ -576,9 +616,23 @@ Result<void> action(const Parse &parse_args) {
         } catch (...) {
         }
 
-        if (parse_args.workspace_build || is_root || !parse_args.package.empty()) {
+        const bool in_member_build = std::getenv("CATALYST_WORKSPACE_MEMBER_BUILD") != nullptr;
+        const bool explicit_workspace_request = parse_args.workspace_build || !parse_args.package.empty();
+        const bool should_dispatch_workspace = explicit_workspace_request || (is_root && !in_member_build);
+
+        if (should_dispatch_workspace) {
+            if (isWorkspaceVisited(parse_args.workspace->getRoot())) {
+                return std::unexpected(std::format("Recursive workspace build detected for workspace at '{}'.",
+                                                   parse_args.workspace->getRoot().string()));
+            }
             if (parse_args.watch)
                 return std::unexpected("Workspace builds do not support --watch.");
+
+            if (parse_args.workspace->getMembers().empty() && parse_args.package.empty()) {
+                catalyst::logger.warn("WORKSPACE.yaml at '{}' defines no members; nothing to build.",
+                                      parse_args.workspace->getRoot().string());
+                return {};
+            }
 
             catalyst::logger.info("Resolving workspace build order.");
             auto graph = workspaceBuildGraph(*parse_args.workspace, parse_args);
@@ -589,7 +643,7 @@ Result<void> action(const Parse &parse_args) {
                 return std::unexpected(targets.error());
             if (auto validation = validateWorkspaceRequirements(*graph, *targets, parse_args); !validation)
                 return validation;
-            auto build_res = buildWorkspace(*graph, *targets, parse_args);
+            auto build_res = buildWorkspace(*graph, *targets, parse_args.workspace->getRoot(), parse_args);
             if (catalyst::logger.explainEnabled()) {
                 if (build_res)
                     catalyst::logger.explain("Workspace build finished successfully.");
@@ -606,7 +660,8 @@ Result<void> action(const Parse &parse_args) {
 
     if (catalyst::logger.explainEnabled()) {
         if (auto min_ver = config.getString("meta.min_ver")) {
-            catalyst::logger.explain("Manifest declared minimum Catalyst version: '{}' (current: '{}').", *min_ver,
+            catalyst::logger.explain("Manifest declared minimum Catalyst version: '{}' (current: '{}').",
+                                     *min_ver,
                                      catalyst::CATALYST_VERSION);
         }
     }
@@ -636,8 +691,10 @@ Result<void> action(const Parse &parse_args) {
         fs::path build_dir = config.getBuildDir();
         std::string generator =
             parse_args.backend.empty() ? config.getString("meta.generator").value_or("cob") : parse_args.backend;
-        std::string generator_source = !parse_args.backend.empty() ? "CLI override (--backend)" :
-            (config.getString("meta.generator") ? "manifest (meta.generator)" : "default fallback");
+        std::string generator_source =
+            !parse_args.backend.empty()
+                ? "CLI override (--backend)"
+                : (config.getString("meta.generator") ? "manifest (meta.generator)" : "default fallback");
         std::string build_filename = catalyst::generate::buildFilename(generator);
         fs::path build_file_path = build_dir / build_filename;
 
@@ -647,7 +704,32 @@ Result<void> action(const Parse &parse_args) {
         // Local dependencies need an incremental build check on every invocation.
         // Fetch first so generation never consumes missing/stale dependency metadata.
         const auto fetch_sentinel = build_dir / ".catalyst_fetched";
-        const bool needs_fetch = !fs::exists(fetch_sentinel) || parse_args.force_refetch || depMissing(config);
+        auto manifest_newer_than_sentinel = [&]() -> bool {
+            std::error_code ec;
+            if (!fs::exists(fetch_sentinel, ec) || ec)
+                return true;
+            const auto sentinel_time = fs::last_write_time(fetch_sentinel, ec);
+            if (ec)
+                return true;
+            auto is_newer = [&](const fs::path &candidate) {
+                std::error_code cand_ec;
+                return fs::exists(candidate, cand_ec) && !cand_ec
+                       && fs::last_write_time(candidate, cand_ec) > sentinel_time && !cand_ec;
+            };
+            if (is_newer("CATALYST.yaml"))
+                return true;
+            for (const auto &profile : parse_args.profiles) {
+                fs::path profile_path =
+                    (profile == "common") ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile);
+                if (is_newer(profile_path))
+                    return true;
+            }
+            const fs::path lockfile_path =
+                parse_args.workspace ? parse_args.workspace->getRoot() / "catalyst.lock" : fs::path{"catalyst.lock"};
+            return is_newer(lockfile_path);
+        };
+        const bool needs_fetch = !fs::exists(fetch_sentinel) || parse_args.force_refetch || parse_args.force_rebuild
+                                 || depMissing(config) || manifest_newer_than_sentinel();
         if (parse_args.force_refetch) {
             catalyst::logger.explain("Forced refetch requested: removing '{}' and '{}'",
                                      fs::absolute(build_dir / "catalyst-libs").string(),
@@ -655,8 +737,12 @@ Result<void> action(const Parse &parse_args) {
             fs::remove_all(build_dir / "catalyst-libs");
             fs::remove(fetch_sentinel);
         }
-        if (auto res = catalyst::fetch::action(
-                {.profiles = parse_args.profiles, .workspace = parse_args.workspace, .local_only = !needs_fetch});
+        if (auto res = catalyst::fetch::action({.profiles = parse_args.profiles,
+                                                .workspace = parse_args.workspace,
+                                                .local_only = !needs_fetch,
+                                                .force_rebuild = parse_args.force_rebuild,
+                                                .regen = parse_args.regen,
+                                                .executable_path = parse_args.executable_path});
             !res) {
             result = std::unexpected(res.error());
             return;
@@ -716,7 +802,8 @@ Result<void> action(const Parse &parse_args) {
                             (profile == "common") ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile);
                         if (fs::exists(profile_path) && fs::last_write_time(profile_path) > build_time) {
                             needs_regen = true;
-                            regen_reason = std::format("profile manifest '{}' is newer than build file", profile_path.string());
+                            regen_reason =
+                                std::format("profile manifest '{}' is newer than build file", profile_path.string());
                             catalyst::logger.explain("Build file regeneration required: {}.", regen_reason);
                             break;
                         }
@@ -773,7 +860,8 @@ Result<void> action(const Parse &parse_args) {
                     "Failed to publish compilation database to {}: {}", stable_compdb.string(), ec.message());
             } else {
                 catalyst::logger.debug("Published compilation database to {}", stable_compdb.string());
-                catalyst::logger.explain("Published compilation database to: '{}'", fs::absolute(stable_compdb).string());
+                catalyst::logger.explain("Published compilation database to: '{}'",
+                                         fs::absolute(stable_compdb).string());
             }
 
             // 2. Project root path (e.g. compile_commands.json)

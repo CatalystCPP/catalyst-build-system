@@ -9,6 +9,7 @@
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/yaml/configuration.hpp"
 #include "catalyst/utils/yaml/ryml_utils.hpp"
+#include "catalyst/workspace.hpp"
 
 namespace catalyst::generate {
 namespace fs = std::filesystem;
@@ -22,7 +23,15 @@ Result<FindRes> resolveLocal(ryml::ConstNodeRef dep,
     catalyst::logger.debug("Resolving local dependency: {}", dep_name);
 
     auto dep_path_opt = yaml::asString(yaml::child(dep, "path"));
-    if (!dep_path_opt) {
+    std::optional<catalyst::WorkspaceMember> ws_member;
+    const auto ws = catalyst::Workspace::findRoot();
+    if ((!dep_path_opt || dep_path_opt->empty()) && ws) {
+        if (auto member = ws->findPackage(dep_name)) {
+            ws_member = *member;
+            dep_path_opt = member->path.string();
+        }
+    }
+    if (!dep_path_opt || dep_path_opt->empty()) {
         return std::unexpected(std::format("Local Dependency: {} does not define path.", dep_name));
     }
 
@@ -30,15 +39,19 @@ Result<FindRes> resolveLocal(ryml::ConstNodeRef dep,
     fs::path dep_path = fs::canonical(*dep_path_opt, ec);
     if (ec)
         return std::unexpected(std::format("Cannot resolve local dependency '{}': {}", dep_name, ec.message()));
+    if (!ws_member && ws) {
+        ws_member = ws->getMemberByPath(dep_path);
+        if (!ws_member) {
+            ws_member = ws->findPackage(dep_name);
+        }
+    }
     if (!ancestors.insert(dep_path).second)
         return std::unexpected(std::format("Dependency cycle detected involving {}", dep_path.string()));
     catalyst::logger.debug("Changing directory to: {}", dep_path.string());
     catalyst::DirectoryChangeGuard dg(dep_path);
 
-    std::vector<std::string> profiles =
-        yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{});
-    if (profiles.empty())
-        profiles.emplace_back("common");
+    std::vector<std::string> profiles = catalyst::Workspace::resolveDependencyProfiles(
+        yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{}), ws_member);
 
     catalyst::logger.debug("Composing profiles for local dependency.");
     auto pc = catalyst::generate::profileComposition(profiles);

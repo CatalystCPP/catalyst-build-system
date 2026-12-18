@@ -227,12 +227,17 @@ struct FetchLocalArgs {
     std::string path;
     std::vector<std::string> profiles;
     std::vector<std::string> features;
+    bool force_rebuild = false;
+    bool regen = false;
+    std::filesystem::path executable_path{"catalyst"};
 };
 
 Result<void> fetchLocal(const FetchLocalArgs &fn_args) {
     const std::string &name = fn_args.name;
     const std::string &path = fn_args.path;
-    const std::vector<std::string> &profiles = fn_args.profiles;
+    std::vector<std::string> profiles = fn_args.profiles;
+    if (profiles.empty())
+        profiles.emplace_back("common");
     std::error_code ec;
     fs::path local_path = fs::weakly_canonical(path, ec);
     if (ec) {
@@ -266,9 +271,14 @@ Result<void> fetchLocal(const FetchLocalArgs &fn_args) {
     catalyst::logger.debug("Recursively building local dependency: {} at {}", name, local_path.string());
     std::println(std::cout, "Building local dependency: {} at {}", name, local_path.string());
 
-    std::vector<std::string> args = {"catalyst", "build"};
+    std::vector<std::string> args = {
+        fn_args.executable_path.empty() ? std::string{"catalyst"} : fn_args.executable_path.string(), "build"};
     if (catalyst::logger.explainEnabled())
         args.emplace_back("--explain");
+    if (fn_args.regen || fn_args.force_rebuild)
+        args.emplace_back("--regen");
+    if (fn_args.force_rebuild)
+        args.emplace_back("--force-rebuild");
     // Bind each value to its option: names such as "test" are also CLI subcommands.
     for (const auto &profile : profiles)
         args.push_back("--profiles=" + profile);
@@ -287,18 +297,20 @@ Result<void> fetchLocal(const FetchLocalArgs &fn_args) {
     }
 
     auto res = catalyst::processExec(std::move(args), local_path.string(), env_map);
-    if (catalyst::logger.explainEnabled()) {
-        catalyst::logger.collectExplainChild(child_env, name,
-                                             res ? std::optional<int>(res.value().get()) : std::nullopt);
-    }
     if (!res) {
+        if (catalyst::logger.explainEnabled()) {
+            catalyst::logger.collectExplainChild(child_env, name, std::nullopt);
+        }
         catalyst::logger.explain("Failed to execute build for local dependency '{}': {}", name, res.error());
         return std::unexpected(res.error());
     }
 
-    if (res.value().get() != 0) {
-        catalyst::logger.explain("Local dependency '{}' build exited with non-zero status code: {}", name,
-                                 res.value().get());
+    const int exit_code = res.value().get();
+    if (catalyst::logger.explainEnabled()) {
+        catalyst::logger.collectExplainChild(child_env, name, exit_code);
+    }
+    if (exit_code != 0) {
+        catalyst::logger.explain("Local dependency '{}' build exited with non-zero status code: {}", name, exit_code);
         return std::unexpected(std::format("Failed to build local dependency: {}", name));
     }
     catalyst::logger.explain("Local dependency '{}' build completed successfully.", name);
@@ -323,9 +335,10 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
     auto name = yaml::asString(yaml::child(dep, "name")).value_or("");
     auto source = yaml::asString(yaml::child(dep, "source")).value_or("");
 
-    if (parse_args.workspace) {
+    if (source == "local" && parse_args.workspace) {
         if (auto member = parse_args.workspace->findPackage(name)) {
-            catalyst::logger.explain("Dependency '{}' resolved to workspace member at '{}'", name, member->path.string());
+            catalyst::logger.explain(
+                "Dependency '{}' resolved to workspace member at '{}'", name, member->path.string());
             catalyst::logger.info(
                 "Dependency '{}' found in workspace at '{}'. Linking...", name, member->path.string());
             fs::path lib_path = fs::path(build_dir) / "catalyst-libs" / name;
@@ -348,6 +361,24 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
             } catch (const std::exception &e) {
                 return std::unexpected(e.what());
             }
+
+            // When orchestrated from the workspace root, prerequisite members have already been built in
+            // topological order. When building a member directly, incrementally check/build the dependency.
+            if (std::getenv("CATALYST_WORKSPACE_MEMBER_BUILD") == nullptr) {
+                std::vector<std::string> profiles_vec = Workspace::resolveDependencyProfiles(
+                    yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{}), member);
+                auto features = yaml::asStringVector(yaml::child(dep, "using")).value_or(std::vector<std::string>{});
+                if (auto res = fetchLocal({.name = name,
+                                           .path = member->path.string(),
+                                           .profiles = profiles_vec,
+                                           .features = features,
+                                           .force_rebuild = parse_args.force_rebuild,
+                                           .regen = parse_args.regen,
+                                           .executable_path = parse_args.executable_path});
+                    !res) {
+                    return std::unexpected(res.error());
+                }
+            }
             return {};
         }
     }
@@ -365,7 +396,11 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
         locked_version = lockfile_deps.at(name).version;
         locked_path = lockfile_deps.at(name).path;
         catalyst::logger.explain("Dependency '{}' is locked: version='{}', hash='{}', url='{}', path='{}'",
-                                 name, locked_version, locked_hash, locked_url, locked_path);
+                                 name,
+                                 locked_version,
+                                 locked_hash,
+                                 locked_url,
+                                 locked_path);
         catalyst::logger.debug("Dependency '{}' is locked.", name);
     } else {
         catalyst::logger.explain("Dependency '{}' is unpinned (no matching entry in lockfile)", name);
@@ -381,9 +416,15 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
             return std::unexpected(res.error());
     } else if (source == "local") {
         std::string path;
-        if (!locked_path.empty())
-            path = locked_path;
-        else if (auto p = yaml::asString(yaml::child(dep, "path")))
+        if (!locked_path.empty()) {
+            fs::path candidate{locked_path};
+            if (parse_args.workspace && candidate.is_relative()
+                && fs::exists(parse_args.workspace->getRoot() / candidate)) {
+                path = (parse_args.workspace->getRoot() / candidate).string();
+            } else {
+                path = locked_path;
+            }
+        } else if (auto p = yaml::asString(yaml::child(dep, "path")))
             path = *p;
         else
             return std::unexpected(std::format("Local dependency '{}' is missing path.", name));
@@ -392,35 +433,105 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
         std::vector<std::string> profiles_vec =
             yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{});
         auto features = yaml::asStringVector(yaml::child(dep, "using")).value_or(std::vector<std::string>{});
-        if (auto res = fetchLocal({.name = name, .path = path, .profiles = profiles_vec, .features = features}); !res)
+        if (auto res = fetchLocal({.name = name,
+                                   .path = path,
+                                   .profiles = profiles_vec,
+                                   .features = features,
+                                   .force_rebuild = parse_args.force_rebuild,
+                                   .regen = parse_args.regen,
+                                   .executable_path = parse_args.executable_path});
+            !res)
             return std::unexpected(res.error());
     } else {
         fs::path dep_path = fs::path(build_dir) / "catalyst-libs" / name;
-        if (fs::exists(dep_path)) {
-            catalyst::logger.explain("Dependency '{}': selected source 'git' (reusing cached checkout at '{}')",
-                                     name, dep_path.string());
+        std::string version;
+        if (!locked_version.empty())
+            version = locked_version;
+        else if (auto v = yaml::asString(yaml::child(dep, "version")))
+            version = *v;
+        else
+            version = "latest";
+
+        std::string url;
+        if (!locked_url.empty())
+            url = locked_url;
+        else if (auto u = yaml::asString(yaml::child(dep, "url")); source == "git" && u)
+            url = *u;
+        else
+            url = source;
+
+        auto trim_ws = [](std::string s) {
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+                s.pop_back();
+            return s;
+        };
+
+        auto checkout_matches_request = [&]() -> bool {
+            if (!fs::exists(dep_path / ".git")) {
+                return true;
+            }
+            const std::string desired_ref = !locked_hash.empty() ? locked_hash : version;
+            if (desired_ref.empty() || desired_ref == "latest") {
+                return true;
+            }
+            auto head_res = catalyst::processExecStdout({"git", "-C", dep_path.string(), "rev-parse", "HEAD"});
+            if (!head_res) {
+                return false;
+            }
+            const std::string head_sha = trim_ws(*head_res);
+            for (const std::string &candidate : {desired_ref + "^{commit}",
+                                                 "refs/tags/" + desired_ref + "^{commit}",
+                                                 "refs/remotes/origin/" + desired_ref + "^{commit}"}) {
+                auto target_res =
+                    catalyst::processExecStdout({"git", "-C", dep_path.string(), "rev-parse", "--verify", candidate});
+                if (target_res && trim_ws(*target_res) == head_sha) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        bool needs_clone = !fs::exists(dep_path);
+        if (!needs_clone && !checkout_matches_request()) {
+            catalyst::logger.info("Git dependency '{}' version/ref changed to '{}'; refetching.",
+                                  name,
+                                  !locked_hash.empty() ? locked_hash : version);
+            std::error_code rm_ec;
+            fs::remove_all(dep_path, rm_ec);
+            if (rm_ec) {
+                return std::unexpected(
+                    std::format("Failed to remove stale git checkout '{}': {}", dep_path.string(), rm_ec.message()));
+            }
+            needs_clone = true;
+        }
+
+        if (!needs_clone) {
+            catalyst::logger.explain(
+                "Dependency '{}': selected source 'git' (reusing cached checkout at '{}')", name, dep_path.string());
             std::println(std::cout, "Skipping fetch for existing git dependency: {}", name);
         } else {
-            std::string version;
-            if (!locked_version.empty())
-                version = locked_version;
-            else if (auto v = yaml::asString(yaml::child(dep, "version")))
-                version = *v;
-            else
-                version = "latest";
-
-            std::string url;
-            if (!locked_url.empty())
-                url = locked_url;
-            else if (auto u = yaml::asString(yaml::child(dep, "url")); source == "git" && u)
-                url = *u;
-            else
-                url = source;
-
-            catalyst::logger.explain("Dependency '{}': selected source 'git' (cloning from url='{}', ref/version='{}')",
-                                     name, url, version);
+            catalyst::logger.explain(
+                "Dependency '{}': selected source 'git' (cloning from url='{}', ref/version='{}')", name, url, version);
             if (auto res = fetchGit(build_dir, name, url, version, locked_hash); !res)
                 return std::unexpected(res.error());
+        }
+
+        if (fs::exists(dep_path / "catalyst.yaml") || fs::exists(dep_path / "CATALYST.yaml")) {
+            std::vector<std::string> profiles_vec =
+                yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{});
+            if (profiles_vec.empty())
+                profiles_vec.emplace_back("common");
+            auto features = yaml::asStringVector(yaml::child(dep, "using")).value_or(std::vector<std::string>{});
+            if (auto res = fetchLocal({.name = name,
+                                       .path = dep_path.string(),
+                                       .profiles = profiles_vec,
+                                       .features = features,
+                                       .force_rebuild = parse_args.force_rebuild,
+                                       .regen = parse_args.regen,
+                                       .executable_path = parse_args.executable_path});
+                !res) {
+                return std::unexpected(res.error());
+            }
         }
     }
     return {};
@@ -475,7 +586,8 @@ Result<void> action(const Parse &parse_args) {
             }
         }
         catalyst::logger.explain("Lockfile discovered at '{}' ({} pinned dependencies loaded)",
-                                 fs::absolute(lockfile_path).string(), lockfile_deps.size());
+                                 fs::absolute(lockfile_path).string(),
+                                 lockfile_deps.size());
     } else {
         catalyst::logger.explain("No lockfile found at '{}'", fs::absolute(lockfile_path).string());
     }
@@ -515,7 +627,8 @@ Result<void> action(const Parse &parse_args) {
             seen_deps.insert(name);
 
             std::string source = *source_opt;
-            bool is_workspace_member = parse_args.workspace && parse_args.workspace->findPackage(name).has_value();
+            bool is_workspace_member =
+                source == "local" && parse_args.workspace && parse_args.workspace->findPackage(name).has_value();
 
             if (source == "vcpkg") {
                 const auto locked = lockfile_deps.find(name);
