@@ -203,7 +203,7 @@ TEST_CASE("Multi-value -p options preserve profile names matching subcommands", 
     }
 }
 
-TEST_CASE("Test, bench --no-build and run -P/--package flags parse cleanly", "[cli]") {
+TEST_CASE("Test, bench --no-build/-f and run --package/-P flags parse cleanly", "[cli]") {
     auto parse_args = [](std::vector<std::string> arguments, catalyst::CliContext &context) {
         std::vector<char *> argv;
         argv.reserve(arguments.size());
@@ -213,31 +213,45 @@ TEST_CASE("Test, bench --no-build and run -P/--package flags parse cleanly", "[c
         return catalyst::parseCli(static_cast<int>(argv.size()), argv.data(), context);
     };
 
-    SECTION("catalyst test --no-build") {
+    SECTION("catalyst test --no-build -f fast") {
         catalyst::CliContext context;
-        const auto [exit_code, should_return] = parse_args({"catalyst", "test", "--no-build"}, context);
+        const auto [exit_code, should_return] =
+            parse_args({"catalyst", "test", "--no-build", "-f", "fast"}, context);
         CHECK(exit_code == 0);
         CHECK_FALSE(should_return);
         CHECK(context.test_res->no_build);
         CHECK_FALSE(context.test_res->rebuild);
+        CHECK(context.test_res->enabled_features == std::vector<std::string>{"fast"});
     }
 
-    SECTION("catalyst bench --no-build") {
+    SECTION("catalyst bench --no-build -f fast") {
         catalyst::CliContext context;
-        const auto [exit_code, should_return] = parse_args({"catalyst", "bench", "--no-build"}, context);
+        const auto [exit_code, should_return] =
+            parse_args({"catalyst", "bench", "--no-build", "-f", "fast"}, context);
         CHECK(exit_code == 0);
         CHECK_FALSE(should_return);
         CHECK(context.bench_res->no_build);
         CHECK_FALSE(context.bench_res->rebuild);
+        CHECK(context.bench_res->enabled_features == std::vector<std::string>{"fast"});
     }
 
-    SECTION("catalyst run -P pkg -- arg1") {
+    SECTION("catalyst run --package pkg -- arg1") {
         catalyst::CliContext context;
-        const auto [exit_code, should_return] = parse_args({"catalyst", "run", "-P", "calc_cli", "--", "1+1"}, context);
+        const auto [exit_code, should_return] =
+            parse_args({"catalyst", "run", "--package", "calc_cli", "--", "1+1"}, context);
         CHECK(exit_code == 0);
         CHECK_FALSE(should_return);
         CHECK(context.run_res->package == "calc_cli");
         CHECK(context.run_res->params == std::vector<std::string>{"1+1"});
+    }
+
+    SECTION("catalyst run -P preserves legacy --params behavior") {
+        catalyst::CliContext context;
+        const auto [exit_code, should_return] = parse_args({"catalyst", "run", "-P", "legacy-param"}, context);
+        CHECK(exit_code == 0);
+        CHECK_FALSE(should_return);
+        CHECK(context.run_res->package.empty());
+        CHECK(context.run_res->params == std::vector<std::string>{"legacy-param"});
     }
 }
 
@@ -343,7 +357,7 @@ beta:
 
     const catalyst::DirectoryChangeGuard guard(dir.path);
 
-    SECTION("catalyst run at workspace root without -P lists available members") {
+    SECTION("catalyst run at workspace root without --package lists available members") {
         catalyst::run::Parse args;
         args.profiles = {"common"};
         args.workspace = ws;
@@ -351,7 +365,7 @@ beta:
         REQUIRE_FALSE(res.has_value());
         CHECK(res.error().find("alpha") != std::string::npos);
         CHECK(res.error().find("beta") != std::string::npos);
-        CHECK(res.error().find("-P") != std::string::npos);
+        CHECK(res.error().find("--package") != std::string::npos);
     }
 
     SECTION("catalyst run propagates exact non-zero child exit code via -P") {

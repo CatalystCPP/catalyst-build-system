@@ -27,6 +27,7 @@ struct Parse {
     /// Registered CLI options, used to report which values were supplied versus defaulted.
     /// The options are owned by the CLI::App, which outlives every build action.
     std::vector<std::pair<std::string, const CLI::Option *>> cli_options;
+    bool single_package_only = false;
 };
 
 std::pair<CLI::App *, std::unique_ptr<Parse>> parse(CLI::App &app);

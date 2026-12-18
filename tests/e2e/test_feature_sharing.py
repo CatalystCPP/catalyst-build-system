@@ -211,3 +211,44 @@ def test_consumer_toolchain_formats_dependency_definitions(tmp_path):
     buildfile = (app / "build/common/catalyst.build").read_text()
     assert "/DFF_library__capacity=64" in buildfile
     assert "-DFF_library__capacity" not in buildfile
+
+
+def test_test_subcommand_forwards_feature_flags(tmp_path):
+    app = project(tmp_path, "app", "BINARY", features="features:\n  fast: false\n")
+    (app / "catalyst_test.yaml").write_text("manifest:\n  name: app_tests\n  type: BINARY\n")
+    (app / "src/main.cpp").write_text(
+        "int main() {\n#if FF_app_tests__fast\n    return 0;\n#else\n    return 1;\n#endif\n}\n"
+    )
+    run_catalyst(app, "test", success=False)
+    run_catalyst(app, "test", "-f", "fast", success=True)
+
+
+def test_workspace_build_filters_features_per_member(tmp_path):
+    mylib = project(tmp_path, "mylib", "STATICLIB")
+    (mylib / "src/lib.cpp").write_text("int lib_val() { return 1; }\n")
+    app = project(
+        tmp_path,
+        "app",
+        "BINARY",
+        features="features:\n  fast: false\n",
+        dependencies="dependencies:\n" + local("mylib"),
+    )
+    (app / "src/main.cpp").write_text(
+        "int lib_val();\n"
+        "int main() {\n"
+        "#if FF_app__fast\n"
+        "    return lib_val() == 1 ? 0 : 2;\n"
+        "#else\n"
+        "    return 1;\n"
+        "#endif\n"
+        "}\n"
+    )
+    (tmp_path / "WORKSPACE.yaml").write_text("mylib:\n  path: mylib\napp:\n  path: app\n")
+
+    # Unknown feature rejected when no selected member declares it.
+    bad_output = run_catalyst(tmp_path, "build", "-f", "nonexistent", success=False)
+    assert "Unknown feature 'nonexistent'" in bad_output
+
+    # Feature declared only by `app` succeeds at workspace root and enables it in `app`.
+    run_catalyst(tmp_path, "build", "-f", "fast", success=True)
+    assert subprocess.run([str(app / "build/common/app")]).returncode == 0

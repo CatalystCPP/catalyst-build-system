@@ -16,7 +16,7 @@
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/toolchain.hpp"
 #include "catalyst/utils/yaml/configuration.hpp"
-#include "catalyst/utils/yaml/ryml_utils.hpp"
+#include "catalyst/utils/yaml/load_profile_file.hpp"
 
 namespace fs = std::filesystem;
 
@@ -93,27 +93,12 @@ void warnIfStale(const fs::path &exe_path,
         catalyst::logger.warn("Benchmark executable may be stale. Consider rebuilding before benchmarking.");
     }
 }
-
-bool hasProfile(const fs::path &dir, std::string_view profile_name) {
-    const fs::path centralized = dir / "CATALYST.yaml";
-    if (fs::exists(centralized)) {
-        if (auto tree = catalyst::utils::yaml::loadFile(centralized)) {
-            const ryml::ConstNodeRef root = tree->crootref();
-            if (root.is_map() && catalyst::utils::yaml::child(root, profile_name).readable()) {
-                return true;
-            }
-        }
-    }
-    const std::string filename =
-        profile_name == "common" ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile_name);
-    return fs::exists(dir / filename);
-}
 } // namespace
 
 Result<void> action(const Parse &args) {
     catalyst::logger.debug("Bench subcommand invoked.");
 
-    if (args.workspace) {
+    if (args.workspace && !args.single_package_only) {
         fs::path current = fs::current_path();
         bool is_root = false;
         try {
@@ -129,7 +114,7 @@ Result<void> action(const Parse &args) {
             std::size_t benched_count = 0;
 
             for (const auto &[name, member] : args.workspace->getMembers()) {
-                if (!hasProfile(member.path, "bench")) {
+                if (!catalyst::utils::yaml::hasProfile("bench", member.path)) {
                     catalyst::logger.info("Skipping workspace member '{}': no 'bench' profile defined.", name);
                     continue;
                 }
@@ -139,7 +124,7 @@ Result<void> action(const Parse &args) {
                 fs::current_path(member.path);
 
                 Parse member_args = args;
-                member_args.workspace = std::nullopt; // Prevent recursion loop
+                member_args.single_package_only = true; // Prevent recursion loop while keeping workspace for deps
 
                 if (auto res = action(member_args); !res) {
                     catalyst::logger.error("Benchmark failed for member: {}", name);
@@ -247,11 +232,12 @@ Result<void> action(const Parse &args) {
                 .explain = false,
                 .package = "",
                 .profiles = profiles,
-                .enabled_features = {},
+                .enabled_features = args.enabled_features,
                 .backend = "",
-                .workspace = std::nullopt, // Prevent build from recursing; bench handles workspace members
+                .workspace = args.workspace,
                 .executable_path = "catalyst",
                 .cli_options = {},
+                .single_package_only = true,
             });
             !build_res) {
             return std::unexpected(std::format("Failed to build bench target: {}", build_res.error()));

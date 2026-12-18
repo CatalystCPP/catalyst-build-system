@@ -52,7 +52,7 @@ Result<int> action(const Parse &args) {
 
     if (!args.package.empty()) {
         if (!args.workspace) {
-            return std::unexpected("Option '-P/--package' can only be used inside a Catalyst workspace.");
+            return std::unexpected("Option '--package' can only be used inside a Catalyst workspace.");
         }
         std::optional<WorkspaceMember> target;
         if (auto it = args.workspace->getMembers().find(args.package); it != args.workspace->getMembers().end()) {
@@ -91,7 +91,7 @@ Result<int> action(const Parse &args) {
             }
             return std::unexpected(std::format(
                 "Cannot run directly from workspace root without specifying a package. "
-                "Available workspace members: {}. Use 'catalyst run -P <member>' or run from a member directory.",
+                "Available workspace members: {}. Use 'catalyst run --package <member>' or run from a member directory.",
                 members));
         }
     }
