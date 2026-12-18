@@ -78,7 +78,7 @@ Builds a dependency found on the local filesystem.
 |---|---|---|
 | `name` | Yes | Name of the dependency. |
 | `source` | Yes | Must be `local`. |
-| `path` | Yes | Path to the dependency root. |
+| `path` | Conditional | Path to the dependency root, resolved relative to the declaring package directory. Optional when `name` refers to a sibling member in the active [workspace](workspaces.md#member-dependencies). |
 | `profiles`| No | Profiles to build the dependency with (default: `[common]`). |
 | `using` | No | Feature overrides, using the same syntax as `build --features` (e.g. `[logging, capacity=128]`). |
 
@@ -99,8 +99,8 @@ Uses `pkg-config` to find a system-installed library.
 |---|---|---|
 | `name` | Yes | Name (must match `pkg-config` name). |
 | `source` | Yes | Must be `system`. |
-| `lib` | No | Explicit library path override. |
-| `include` | No | Explicit include path override. |
+| `lib` | No | Explicit library path override (relative paths resolve from the declaring package directory). |
+| `include` | No | Explicit include path override (relative paths resolve from the declaring package directory). |
 
 ```yaml
 - name: openssl
@@ -153,6 +153,16 @@ The command/script must print pkg-config-style flags to stdout; a nonzero exit o
 no recognizable `-I`/`-L`/`-l` tokens is treated as "dependency not found". It re-runs on every
 `generate` (no caching), participates in neither `catalyst fetch` nor `catalyst lock` (same as
 `system`), and runs with the current working directory and `PATH` of the `catalyst` process.
+
+## Relative Path Resolution
+
+All relative paths in dependency declarations are resolved relative to the **declaring package directory** (where `catalyst.yaml` / `CATALYST.yaml` lives), not the generated build directory or the current working directory:
+
+- `local.path`: resolved relative to the declaring package directory (or omitted for sibling workspace members).
+- `system.lib` and `system.include`: resolved relative to the declaring package directory before being passed to the compiler/linker.
+- For toolchain paths (`manifest.toolchain` and `toolchain.extends`), see [Toolchain Path Resolution](toolchains.md#path-resolution).
+
+Absolute paths are always used verbatim.
 
 ## Adding Dependencies via CLI
 

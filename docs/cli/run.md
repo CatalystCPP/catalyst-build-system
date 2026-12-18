@@ -12,13 +12,24 @@ OPTIONS:
   -p,     --profiles TEXT [[common]]  ... 
                               Profile composition to run.
   -P,     --params TEXT ...   Params to pass to the executable.
+          --package TEXT      Workspace member package to run (when invoked in a workspace).
 ```
+
+## Details
+
+- **Exit code passthrough:** `catalyst run` propagates the exact exit code returned by the target executable (for example, if the executable exits with code `2`, `catalyst run` exits with code `2`).
+- **Workspaces:** When invoked from a [workspace](../concepts/workspaces.md) root (or another member directory), pass `--package <name>` to run a specific binary member of the workspace.
 
 ## Examples
 
 **Run the default build:**
 ```bash
 catalyst run
+```
+
+**Run a specific workspace member from the workspace root:**
+```bash
+catalyst run --package my_app -- --verbose
 ```
 
 **Run the debug build with arguments:**

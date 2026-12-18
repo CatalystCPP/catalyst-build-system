@@ -17,31 +17,24 @@ OPTIONS:
 
 ## Details
 
-The `ide-sync` command regenerates IDE project files (such as VS Code or CLion configurations) based on the current Catalyst configuration. This is useful when you've modified your project's structure, dependencies, or build settings and need to update your IDE integration.
+The `ide-sync` command generates or updates IDE project files (VS Code `.vscode/` and CLion `.idea/` configurations) based on the current Catalyst configuration. This is useful when you've modified your project's structure, dependencies, or build settings and need to update your IDE integration.
+
+- **Default behavior (no `--ides`):** When `--ides` is omitted, `catalyst ide-sync` detects existing IDE configuration directories in the project (`.vscode/` and/or `.idea/`) and syncs those. If no IDE configuration exists yet, pass `--ides vscode`, `--ides clion`, or `--ides vscode clion` explicitly to choose which IDE files to generate.
+- **Re-sync behavior:** Existing IDE configuration files are protected from accidental overwrite by default. When re-syncing after configuration changes, pass `-f` / `--force-ide` to overwrite and update existing IDE files.
 
 ## Examples
 
-**Sync IDE configurations:**
-```bash
-catalyst ide-sync
-```
-
-**Sync for specific IDE:**
+**Create VS Code configuration for the first time:**
 ```bash
 catalyst ide-sync --ides vscode
 ```
 
-**Force regenerate IDE config:**
+**Re-sync existing IDE configurations in place:**
 ```bash
 catalyst ide-sync --force-ide
 ```
 
-**Sync with specific profiles:**
+**Sync for multiple IDEs with specific profiles:**
 ```bash
-catalyst ide-sync --profiles common debug
-```
-
-**Sync for multiple IDEs:**
-```bash
-catalyst ide-sync --ides vscode clion
+catalyst ide-sync --ides vscode clion --profiles common debug --force-ide
 ```

@@ -29,9 +29,13 @@ OPTIONS:
 
 ## Details
 
-When running with `--workspace` or `--all`, Catalyst determines the dependency graph between workspace members.
-Independent members build concurrently, while each dependent member waits for its workspace dependencies to finish
-successfully.
+When invoked from a [workspace](../concepts/workspaces.md) root (or with `--workspace` / `--all`), Catalyst determines
+the dependency graph between workspace members. Independent members build concurrently, while each dependent member
+waits for its workspace dependencies to finish successfully. Use `-P` / `--package` to build a single workspace member
+and its dependencies.
+
+In a workspace build, passing `-p` / `--profiles` on the command line overrides any per-member `profiles` configured in
+`WORKSPACE.yaml`. When `-p` is omitted, each member uses its `WORKSPACE.yaml` `profiles` (or `[common]` by default).
 
 Workspace builds do not support `--watch`; use watch mode from an individual workspace member instead.
 
