@@ -37,7 +37,7 @@ directory or while another top-level build runs. A standalone machine call witho
 path appends to the latest local log. Each process still writes its own session markers.
 OS locks protect active generations and serialize rotation; crashes release these locks automatically.
 
-This file is structured using JSON lines (JSONL), making it easy to parse and analyze with standard log management tools. All timestamps in JSONL log files are recorded in **ISO 8601 UTC** format (with a trailing `Z`, e.g., `2025-11-07T07:59:19.737516723Z`) for unambiguous cross-machine correlation.
+This file is structured using JSON lines (JSONL), making it easy to parse and analyze with standard log management tools. All timestamps in JSONL log files are recorded in **ISO 8601 UTC** format with nanosecond precision (`YYYY-MM-DDTHH:MM:SS.nnnnnnnnnZ`, e.g., `2025-11-07T07:59:19.737516723Z`) for unambiguous cross-machine correlation.
 
 ### Session Events
 

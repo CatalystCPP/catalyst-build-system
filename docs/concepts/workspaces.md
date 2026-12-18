@@ -92,7 +92,7 @@ The following table summarizes how subcommands behave when invoked from a worksp
 | [`clean`](../cli/clean.md) | Yes | Cleans build artifacts across all workspace members (supports `--all-profiles` and `-i`). |
 | [`fmt`](../cli/fmt.md) | Yes | Formats (or checks with `--check`) all workspace members. |
 | [`doctor`](../cli/doctor.md) | Yes | Validates workspace configuration and diagnoses all workspace members. |
-| [`run`](../cli/run.md) | Yes (`-P`) | Runs a specific binary member selected with `-P <pkg>` / `--package <pkg>`. |
+| [`run`](../cli/run.md) | Yes (`--package`) | Runs a specific binary member selected with `--package <pkg>`. |
 | [`lock`](../cli/lock.md) | Yes | Generates a single consolidated `catalyst.lock` at the workspace root for all members. |
 
 Other package-level commands (such as `add`, `fetch`, `generate`, `install`, `pack`, `tidy`, `doc`, `ide-sync`, `profile-ls`, and `feature-ls`) operate on an individual package directory.

@@ -11,6 +11,8 @@ OPTIONS:
   -h,     --help              Print this help message and exit
   -p,     --profiles TEXT [[common,test]]  ... 
                               Profile composition to test.
+  -f,     --features TEXT [{}]  ... 
+                              Feature overrides forwarded to the automatic build.
   -P,     --params TEXT ...   Params to pass to the test executable.
   -r,     --rebuild [0]       Force rebuild before testing.
           --no-build [0]      Skip building before testing.
@@ -21,6 +23,7 @@ OPTIONS:
 `catalyst test` builds the composed test profile automatically (incrementally) before running the test executable:
 
 - Default (`catalyst test`): runs an incremental build for the test profile composition, then executes the test binary.
+- `-f` / `--features`: forwards feature flag overrides (e.g., `-f logging`, `-f no-json_output`, `-f log_level=debug`) to the automatic build before running tests.
 - `--no-build`: skips the build step and runs the already-built test executable directly.
 - `-r` / `--rebuild`: forces a full rebuild (regenerating build files) before running tests.
 
