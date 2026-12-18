@@ -5,6 +5,7 @@
 #include <exception>
 #include <print>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "catalyst/utils/log/log.hpp"
@@ -87,9 +88,18 @@ int dispatchSubcommand(const std::string_view &&subc_name, const ParseRes_T &par
 
     catalyst::logger.debug("Executing {} subcommand", subc_name);
     try {
-        if (Result<void> res = fn(parse_res); !res) {
-            catalyst::logger.error("{}", res.error());
-            return 1;
+        if constexpr (std::is_same_v<std::invoke_result_t<decltype(fn), const ParseRes_T &>, Result<int>>) {
+            Result<int> res = fn(parse_res);
+            if (!res) {
+                catalyst::logger.error("{}", res.error());
+                return 1;
+            }
+            return *res;
+        } else {
+            if (Result<void> res = fn(parse_res); !res) {
+                catalyst::logger.error("{}", res.error());
+                return 1;
+            }
         }
     } catch (const std::exception &err) {
         catalyst::logException(err);
@@ -153,9 +163,8 @@ int dispatch(const catalyst::CliContext &ctx) {
             return result;
         });
         if (owns_session)
-            catalyst::logger.endExplainSession(exit_code == 0 ? catalyst::ExplainStatus::Success
-                                                              : catalyst::ExplainStatus::Failure,
-                                               first_failure);
+            catalyst::logger.endExplainSession(
+                exit_code == 0 ? catalyst::ExplainStatus::Success : catalyst::ExplainStatus::Failure, first_failure);
         return exit_code;
     }
     if (*ctx.clean_subc) {
@@ -273,7 +282,8 @@ Result<void> dispatchHookImpl(auto &&args) {
 
     assign_ws_if(ctx.bench_subc, ctx.bench_res) || assign_ws_if(ctx.build_subc, ctx.build_res)
         || assign_ws_if(ctx.clean_subc, ctx.clean_res) || assign_ws_if(ctx.fetch_subc, ctx.fetch_res)
-        || assign_ws_if(ctx.lock_subc, ctx.lock_res) || assign_ws_if(ctx.test_subc, ctx.test_res);
+        || assign_ws_if(ctx.lock_subc, ctx.lock_res) || assign_ws_if(ctx.run_subc, ctx.run_res)
+        || assign_ws_if(ctx.test_subc, ctx.test_res);
 
     if (ctx.show_version) {
         std::println("{}", catalyst::CATALYST_VERSION);

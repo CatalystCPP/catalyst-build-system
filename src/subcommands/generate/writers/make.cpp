@@ -39,7 +39,27 @@ std::string escape(std::string_view str) {
 
 namespace catalyst::generate::buildwriters {
 template <> Result<void> DerivedWriter<TargetType::Make>::addVariable(std::string_view name, std::string_view value) {
-    std::println(stream, "{} := {}", name, value);
+    static auto escape_shell_chars = [](std::string_view str) -> std::string {
+        std::string result;
+        result.reserve(str.size());
+        for (char c : str) {
+            switch (c) {
+                case '"':
+                    result.append("\\\"");
+                    break;
+#ifndef _WIN32
+                case '\\':
+                    result.append("\\\\");
+                    break;
+#endif
+                default:
+                    result.push_back(c);
+                    break;
+            }
+        }
+        return result;
+    };
+    std::println(stream, "{} := {}", name, escape_shell_chars(value));
     return {};
 }
 

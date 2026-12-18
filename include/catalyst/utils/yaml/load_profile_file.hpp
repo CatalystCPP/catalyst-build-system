@@ -2,6 +2,7 @@
 #include <expected>
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 #include <catalyst/utils/yaml/ryml_utils.hpp>
 
@@ -31,4 +32,6 @@ struct ProfileFile {
 
 Result<ProfileFile> loadProfileFile(const std::string &profile,
                                     const std::filesystem::path &root_dir = std::filesystem::current_path());
+
+bool hasProfile(std::string_view profile, const std::filesystem::path &root_dir = std::filesystem::current_path());
 } // namespace catalyst::utils::yaml

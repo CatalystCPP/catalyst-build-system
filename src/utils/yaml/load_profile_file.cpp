@@ -116,4 +116,18 @@ auto loadProfileFile(const std::string &profile, const fs::path &root_dir) -> Re
     return loadFromIsolate(profile, profile_path);
 }
 
+bool hasProfile(std::string_view profile, const fs::path &root_dir) {
+    const fs::path combined_path = root_dir / "CATALYST.yaml";
+    if (existsWithExactFilename(combined_path)) {
+        if (auto tree = loadFile(combined_path)) {
+            const ryml::ConstNodeRef root = tree->crootref();
+            if (root.is_map() && child(root, profile).readable()) {
+                return true;
+            }
+        }
+    }
+    const std::string filename = profile == "common" ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile);
+    return existsWithExactFilename(root_dir / filename);
+}
+
 } // namespace catalyst::utils::yaml

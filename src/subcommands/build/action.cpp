@@ -263,8 +263,93 @@ std::vector<std::string> workspaceMemberBuildCommand(const Parse &args) {
     return command;
 }
 
+std::string extractFeatureName(std::string_view arg) {
+    if (const size_t eq_pos = arg.find('='); eq_pos != std::string_view::npos) {
+        return std::string{arg.substr(0, eq_pos)};
+    }
+    if (arg.starts_with("no-")) {
+        return std::string{arg.substr(3)};
+    }
+    return std::string{arg};
+}
+
+std::vector<std::string> filterFeaturesForConfig(const utils::yaml::Configuration &config,
+                                                 const std::vector<std::string> &enabled_features) {
+    if (enabled_features.empty()) {
+        return {};
+    }
+    const ryml::ConstNodeRef features_node = utils::yaml::child(config.rootRef(), "features");
+    if (!features_node.readable() || !features_node.is_map()) {
+        return {};
+    }
+    std::vector<std::string> filtered;
+    for (const auto &arg : enabled_features) {
+        const std::string name = extractFeatureName(arg);
+        if (!name.empty() && utils::yaml::child(features_node, name).readable()) {
+            filtered.push_back(arg);
+        }
+    }
+    return filtered;
+}
+
+[[nodiscard]] Result<void> validateWorkspaceFeatures(const WorkspaceBuildGraph &graph,
+                                                     const std::unordered_set<std::string> &targets,
+                                                     const Parse &args) {
+    if (args.enabled_features.empty()) {
+        return {};
+    }
+    namespace yaml = utils::yaml;
+    std::unordered_set<std::string> all_declared;
+    try {
+        for (const auto &name : graph.build_order) {
+            if (!targets.contains(name))
+                continue;
+            const auto &package = graph.packages.at(name);
+            yaml::Configuration config(workspaceProfiles(package.member, args), package.member.path);
+            const ryml::ConstNodeRef features_node = yaml::child(config.rootRef(), "features");
+            if (!features_node.readable() || !features_node.is_map())
+                continue;
+            for (const ryml::ConstNodeRef feature : features_node.children()) {
+                if (feature.has_key()) {
+                    all_declared.emplace(feature.key().str, feature.key().len);
+                }
+            }
+        }
+    } catch (const std::exception &error) {
+        return std::unexpected(std::format("Failed to inspect workspace feature declarations: {}", error.what()));
+    }
+
+    for (const auto &arg : args.enabled_features) {
+        const std::string name = extractFeatureName(arg);
+        if (name.empty()) {
+            return std::unexpected(std::format("Invalid CLI override format: '{}'", arg));
+        }
+        if (!all_declared.contains(name)) {
+            if (all_declared.empty()) {
+                return std::unexpected(
+                    std::format("Unknown feature '{}': no features are declared by any selected workspace member.",
+                                name));
+            }
+            std::vector<std::string> available(all_declared.begin(), all_declared.end());
+            std::ranges::sort(available);
+            return std::unexpected(
+                std::format("Unknown feature '{}'. Available workspace features: {}.", name, join_vec(available)));
+        }
+    }
+    return {};
+}
+
 Result<void> buildWorkspaceMember(const PackageInfo &package, const fs::path &workspace_root, Parse args) {
     args.profiles = workspaceProfiles(package.member, args);
+    if (!args.enabled_features.empty()) {
+        try {
+            const utils::yaml::Configuration member_config(args.profiles, package.member.path);
+            args.enabled_features = filterFeaturesForConfig(member_config, args.enabled_features);
+        } catch (const std::exception &error) {
+            return std::unexpected(
+                std::format("Failed to filter features for workspace member '{}': {}", package.name, error.what()));
+        }
+    }
 
     catalyst::logger.info("Building workspace member: {}", package.name);
     std::unordered_map<std::string, std::string> environment{
@@ -323,7 +408,8 @@ Result<void> buildWorkspaceMember(const PackageInfo &package, const fs::path &wo
                     yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{}), member);
                 yaml::Configuration scheduled(scheduled_profiles, member.path);
                 yaml::Configuration requested(requested_profiles, member.path);
-                auto actual_features = generate::resolveFeatureFlags(scheduled, args.enabled_features);
+                auto actual_features =
+                    generate::resolveFeatureFlags(scheduled, filterFeaturesForConfig(scheduled, args.enabled_features));
                 auto wanted_features = generate::resolveFeatureFlags(
                     requested, yaml::asStringVector(yaml::child(dep, "using")).value_or(std::vector<std::string>{}));
                 if (!actual_features || !wanted_features)
@@ -609,7 +695,7 @@ Result<void> action(const Parse &parse_args) {
         }
     }
 
-    if (parse_args.workspace) {
+    if (parse_args.workspace && !parse_args.single_package_only) {
         bool is_root = false;
         try {
             is_root = fs::equivalent(parse_args.workspace->getRoot(), fs::current_path());
@@ -641,6 +727,8 @@ Result<void> action(const Parse &parse_args) {
             auto targets = workspaceTargets(*graph, parse_args.package);
             if (!targets)
                 return std::unexpected(targets.error());
+            if (auto feature_validation = validateWorkspaceFeatures(*graph, *targets, parse_args); !feature_validation)
+                return feature_validation;
             if (auto validation = validateWorkspaceRequirements(*graph, *targets, parse_args); !validation)
                 return validation;
             auto build_res = buildWorkspace(*graph, *targets, parse_args.workspace->getRoot(), parse_args);

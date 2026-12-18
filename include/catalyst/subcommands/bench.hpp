@@ -11,8 +11,11 @@
 namespace catalyst::bench {
 struct Parse {
     std::vector<std::string> params;
+    std::vector<std::string> enabled_features;
     std::optional<Workspace> workspace;
-    bool rebuild;
+    bool rebuild = false;
+    bool no_build = false;
+    bool single_package_only = false;
 };
 
 std::pair<CLI::App *, std::unique_ptr<Parse>> parse(CLI::App &app);

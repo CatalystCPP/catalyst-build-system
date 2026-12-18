@@ -18,6 +18,7 @@
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/toolchain.hpp"
 #include "catalyst/utils/yaml/configuration.hpp"
+#include "catalyst/utils/yaml/load_profile_file.hpp"
 
 namespace fs = std::filesystem;
 
@@ -99,7 +100,7 @@ void warnIfStale(const fs::path &exe_path,
 Result<void> action(const Parse &args) {
     catalyst::logger.debug("Test subcommand invoked.");
 
-    if (args.workspace) {
+    if (args.workspace && !args.single_package_only) {
         fs::path current = fs::current_path();
         bool is_root = false;
         try {
@@ -112,13 +113,24 @@ Result<void> action(const Parse &args) {
             catalyst::logger.info("Running tests for all workspace members.");
             bool any_failed = false;
             std::string failed_members;
+            std::size_t tested_count = 0;
+
+            const std::vector<std::string> requested_profiles =
+                args.profiles.empty() ? std::vector<std::string>{"common", "test"} : args.profiles;
+            const bool requires_test_profile = std::ranges::contains(requested_profiles, "test");
 
             for (const auto &[name, member] : args.workspace->getMembers()) {
+                if (requires_test_profile && !catalyst::utils::yaml::hasProfile("test", member.path)) {
+                    catalyst::logger.info("Skipping workspace member '{}': no 'test' profile defined.", name);
+                    continue;
+                }
+
+                ++tested_count;
                 catalyst::logger.info("Testing member: {}", name);
                 fs::current_path(member.path);
 
                 Parse member_args = args;
-                member_args.workspace = std::nullopt; // Prevent recursion loop
+                member_args.single_package_only = true; // Prevent recursion loop while keeping workspace for deps
 
                 if (auto res = action(member_args); !res) {
                     catalyst::logger.error("Test failed for member: {}", name);
@@ -129,6 +141,9 @@ Result<void> action(const Parse &args) {
             }
             if (any_failed) {
                 return std::unexpected("Tests failed for members: " + failed_members);
+            }
+            if (tested_count == 0) {
+                catalyst::logger.warn("No workspace members define a 'test' profile; no tests were run.");
             }
             return {};
         }
@@ -186,32 +201,34 @@ Result<void> action(const Parse &args) {
     exec_args.push_back(exe_path.string());
     exec_args.insert(exec_args.end(), args.params.begin(), args.params.end());
 
-    if (!args.rebuild) {
-        catalyst::logger.debug("Rebuild not requested, checking for staleness.");
+    if (args.no_build) {
+        catalyst::logger.debug("Skipping build (--no-build), checking for staleness.");
         warnIfStale(exe_path, profile_comp, profiles);
     } else {
-        catalyst::logger.debug("Rebuild requested, skipping staleness check.");
-        auto res = catalyst::build::action({
-            .regen = false,
-            .force_rebuild = false,
-            .force_refetch = false,
-            .workspace_build = args.workspace.has_value(),
-            .watch = false,
-            .explain = false,
-            .package = "",
-            .profiles = profiles,
-            .enabled_features = {},
-            .backend = "",
-            .workspace =
-                std::nullopt, // Prevent build from recursing into workspace members, we'll handle that in test logic
-            .executable_path = "catalyst",
-            .cli_options = {},
-        });
-        if (!res) {
-            logger.warn("Error in rebuilding before test execution: {}\n"
-                        "Continuing to test execution despite rebuild failure",
-                        res.error());
+        catalyst::logger.debug("Building test target before execution (rebuild={}).", args.rebuild);
+        if (auto build_res = catalyst::build::action({
+                .regen = args.rebuild,
+                .force_rebuild = args.rebuild,
+                .force_refetch = false,
+                .workspace_build = false,
+                .watch = false,
+                .explain = false,
+                .package = "",
+                .profiles = profiles,
+                .enabled_features = args.enabled_features,
+                .backend = "",
+                .workspace = args.workspace,
+                .executable_path = "catalyst",
+                .cli_options = {},
+                .single_package_only = true,
+            });
+            !build_res) {
+            return std::unexpected(std::format("Failed to build test target: {}", build_res.error()));
         }
+    }
+
+    if (!fs::exists(exe_path)) {
+        return std::unexpected(std::format("Test executable not found at '{}'; build it first.", exe_path.string()));
     }
 
     if (int res = catalyst::processExec(std::move(exec_args)).value().get(); res) {
