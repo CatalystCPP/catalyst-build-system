@@ -25,6 +25,7 @@ struct Parse {
         std::string build{"build"};
     } dirs;
     std::string profile{"common"}; // only allow initializing one profile at a time.
+    std::string target_build_dir;  // optional composed build dir (e.g. "build/common-debug")
     std::vector<Parse::IdeType> ides;
     bool force_emit_ide{false};
 };

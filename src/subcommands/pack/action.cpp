@@ -83,13 +83,19 @@ Result<void> action(const Parse &parse_args) {
 
     // 1. Stage the installation files
     fs::path staging_dir = build_dir / "pack_stage";
+    fs::path doc_staging_dir = build_dir / "pack_docs";
     std::error_code ec;
     if (fs::exists(staging_dir, ec)) {
         fs::remove_all(staging_dir, ec);
     }
+    if (fs::exists(doc_staging_dir, ec)) {
+        fs::remove_all(doc_staging_dir, ec);
+    }
 
     CleanupGuard cleanup_guard;
     cleanup_guard.paths.push_back(staging_dir);
+    cleanup_guard.paths.push_back(doc_staging_dir);
+    cleanup_guard.paths.push_back(target_path / "_CPack_Packages");
 
     catalyst::install::Parse install_args;
     install_args.profiles = parse_args.profiles;
@@ -110,39 +116,92 @@ Result<void> action(const Parse &parse_args) {
             .value_or(config.getString("manifest.author").value_or("Unknown <unknown@example.com>"));
     std::string pkg_vendor = config.getString("manifest.vendor").value_or("Catalyst");
 
-    // 3. Generate CPackConfig.cmake
+    auto stage_doc_file = [&](const std::optional<std::string> &file_opt, std::string_view label) {
+        if (!file_opt || file_opt->empty()) {
+            return;
+        }
+        fs::path src = fs::absolute(*file_opt);
+        if (!fs::exists(src) || !fs::is_regular_file(src)) {
+            catalyst::logger.warn("Configured {} '{}' does not exist; skipping.", label, src.string());
+            return;
+        }
+        std::error_code copy_ec;
+        fs::create_directories(doc_staging_dir, copy_ec);
+        fs::copy_file(src, doc_staging_dir / src.filename(), fs::copy_options::overwrite_existing, copy_ec);
+        if (copy_ec) {
+            catalyst::logger.warn("Failed to stage {} '{}': {}", label, src.string(), copy_ec.message());
+        }
+    };
+
+    auto license_opt = config.getString("manifest.license_file");
+    auto readme_opt = config.getString("manifest.readme_file");
+    stage_doc_file(license_opt, "license_file");
+    stage_doc_file(readme_opt, "readme_file");
+    const bool has_staged_docs = fs::exists(doc_staging_dir, ec) && !fs::is_empty(doc_staging_dir, ec);
+
+    // 3. Generate CPackConfig.cmake and CPackProjectConfig.cmake
     fs::path cpack_config_path = build_dir / "CPackConfig.cmake";
+    fs::path cpack_project_config_path = build_dir / "CPackProjectConfig.cmake";
     cleanup_guard.paths.push_back(cpack_config_path);
+    cleanup_guard.paths.push_back(cpack_project_config_path);
+
+    const std::string escaped_stage = escape_cmake(fs::absolute(staging_dir).generic_string());
+    const std::string escaped_docs = escape_cmake(fs::absolute(doc_staging_dir).generic_string());
+    const std::string escaped_pkg_name = escape_cmake(pkg_name);
+
+    {
+        std::ofstream proj_out(cpack_project_config_path);
+        if (!proj_out) {
+            return std::unexpected("Failed to open CPackProjectConfig.cmake for writing.");
+        }
+        proj_out << "if(CPACK_GENERATOR STREQUAL \"DEB\" OR CPACK_GENERATOR STREQUAL \"RPM\")\n";
+        proj_out << "    set(CPACK_PACKAGING_INSTALL_PREFIX \"/usr\")\n";
+        if (has_staged_docs) {
+            proj_out << std::format("    set(CPACK_INSTALLED_DIRECTORIES \"{}\" \"usr\" \"{}\" \"usr/share/doc/{}\")\n",
+                                    escaped_stage,
+                                    escaped_docs,
+                                    escaped_pkg_name);
+        } else {
+            proj_out << std::format("    set(CPACK_INSTALLED_DIRECTORIES \"{}\" \"usr\")\n", escaped_stage);
+        }
+        proj_out << "endif()\n";
+    }
 
     {
         std::ofstream cpack_out(cpack_config_path);
         if (!cpack_out) {
             return std::unexpected("Failed to open CPackConfig.cmake for writing.");
         }
-        cpack_out << std::format("set(CPACK_PACKAGE_NAME \"{}\")\n", escape_cmake(pkg_name));
+        cpack_out << std::format("set(CPACK_PACKAGE_NAME \"{}\")\n", escaped_pkg_name);
         cpack_out << std::format("set(CPACK_PACKAGE_VERSION \"{}\")\n", escape_cmake(pkg_version));
         cpack_out << std::format(
-            "set(CPACK_PACKAGE_FILE_NAME \"{}-{}\")\n", escape_cmake(pkg_name), escape_cmake(pkg_version));
+            "set(CPACK_PACKAGE_FILE_NAME \"{}-{}\")\n", escaped_pkg_name, escape_cmake(pkg_version));
         cpack_out << std::format("set(CPACK_PACKAGE_DESCRIPTION_SUMMARY \"{}\")\n", escape_cmake(pkg_description));
         cpack_out << std::format("set(CPACK_PACKAGE_DESCRIPTION \"{}\")\n", escape_cmake(pkg_description));
         cpack_out << std::format("set(CPACK_PACKAGE_CONTACT \"{}\")\n", escape_cmake(pkg_contact));
         cpack_out << std::format("set(CPACK_PACKAGE_VENDOR \"{}\")\n", escape_cmake(pkg_vendor));
 
-        if (auto license = config.getString("manifest.license_file"); license) {
+        if (license_opt && !license_opt->empty()) {
             cpack_out << std::format("set(CPACK_RESOURCE_FILE_LICENSE \"{}\")\n",
-                                     escape_cmake(fs::absolute(*license).generic_string()));
+                                     escape_cmake(fs::absolute(*license_opt).generic_string()));
         }
 
-        if (auto readme = config.getString("manifest.readme_file"); readme) {
+        if (readme_opt && !readme_opt->empty()) {
             cpack_out << std::format("set(CPACK_RESOURCE_FILE_README \"{}\")\n",
-                                     escape_cmake(fs::absolute(*readme).generic_string()));
+                                     escape_cmake(fs::absolute(*readme_opt).generic_string()));
         }
 
         cpack_out << "set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)\n";
-        cpack_out << std::format("set(CPACK_INSTALLED_DIRECTORIES \"{}\" \".\")\n",
-                                 escape_cmake(fs::absolute(staging_dir).generic_string()));
+        if (has_staged_docs) {
+            cpack_out << std::format(
+                "set(CPACK_INSTALLED_DIRECTORIES \"{}\" \".\" \"{}\" \".\")\n", escaped_stage, escaped_docs);
+        } else {
+            cpack_out << std::format("set(CPACK_INSTALLED_DIRECTORIES \"{}\" \".\")\n", escaped_stage);
+        }
+        cpack_out << std::format("set(CPACK_PROJECT_CONFIG_FILE \"{}\")\n",
+                                 escape_cmake(fs::absolute(cpack_project_config_path).generic_string()));
         cpack_out << "set(CPACK_RPM_EXCLUDE_FROM_AUTO_FILELIST_ADDITION \"/bin\" \"/usr\" \"/usr/bin\" \"/usr/lib\" "
-                     "\"/usr/lib64\" \"/etc\")\n";
+                     "\"/usr/lib64\" \"/usr/include\" \"/usr/share\" \"/usr/share/doc\" \"/etc\")\n";
     }
 
     // 4. Run cpack

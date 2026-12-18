@@ -26,6 +26,15 @@ Result<std::ofstream> createFile(const fs::path &file_path, bool force) {
     }
     return out;
 }
+
+std::string resolveTargetBuildDir(const Parse &parse_args) {
+    if (!parse_args.target_build_dir.empty()) {
+        return parse_args.target_build_dir;
+    }
+    const std::string base = parse_args.dirs.build.empty() ? "build" : parse_args.dirs.build;
+    const std::string prof = parse_args.profile.empty() ? "common" : parse_args.profile;
+    return (fs::path(base) / prof).generic_string();
+}
 } // namespace
 
 Result<void> invokeIDEConfigEmitters(const Parse &parse_args) {
@@ -152,6 +161,7 @@ template <> Result<void> emitIDEConfig<Parse::IdeType::vsc>(const Parse &parse_a
         if (!launch) {
             return std::unexpected(launch.error());
         }
+        const std::string target_dir = resolveTargetBuildDir(parse_args);
         *launch << std::format(R"json({{
     "version": "0.2.0",
     "configurations": [
@@ -159,7 +169,7 @@ template <> Result<void> emitIDEConfig<Parse::IdeType::vsc>(const Parse &parse_a
             "name": "Debug (Catalyst)",
             "type": "cppdbg",
             "request": "launch",
-            "program": "${{workspaceFolder}}/build/{}{}",
+            "program": "${{workspaceFolder}}/{}/{}{}",
             "args": [],
             "stopAtEntry": false,
             "cwd": "${{workspaceFolder}}",
@@ -171,6 +181,7 @@ template <> Result<void> emitIDEConfig<Parse::IdeType::vsc>(const Parse &parse_a
     ]
 }}
 )json",
+                               target_dir,
                                parse_args.name,
                                exe_ext,
                                mi_mode);
@@ -273,14 +284,16 @@ template <> Result<void> emitIDEConfig<Parse::IdeType::clion>(const Parse &parse
         if (!run_xml) {
             return std::unexpected(run_xml.error());
         }
+        const std::string target_dir = resolveTargetBuildDir(parse_args);
         *run_xml << std::format(R"xml(<component name="ProjectRunConfigurationManager">
-  <configuration default="false" name="Catalyst Run/Debug" type="CLionNativeAppRunConfigurationType" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="{0}" TARGET_NAME="{0}" CONFIG_NAME="{0}" version="1" RUN_PATH="$PROJECT_DIR$/build/{0}{1}">
+  <configuration default="false" name="Catalyst Run/Debug" type="CLionNativeAppRunConfigurationType" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="{1}" TARGET_NAME="{1}" CONFIG_NAME="{1}" version="1" RUN_PATH="$PROJECT_DIR$/{0}/{1}{2}">
     <method v="2">
       <option name="ToolBeforeRunTask" enabled="true" actionId="Tool_External Tools_catalyst build" />
     </method>
   </configuration>
 </component>
 )xml",
+                                target_dir,
                                 parse_args.name,
                                 exe_ext);
     }

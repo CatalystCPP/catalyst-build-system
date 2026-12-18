@@ -159,13 +159,37 @@ int main(int argc, char **argv) {
         auto defaults = catalyst::toolchain::resolveToolchain(std::nullopt);
         if (!defaults)
             return std::unexpected(defaults.error());
-        defaults->name = "Catalyst Default Toolchain";
-        defaults->extensions.shell_scripts = {".sh"};
         std::ofstream toolchain_file{toolchain_path};
-        toolchain_file << "# Catalyst Default Toolchain; feel free to modify this file to suit your needs.\n"
-                       << catalyst::toolchain::serializeToolchain(*defaults);
+        toolchain_file << std::format(
+            "# Catalyst Default Toolchain; feel free to modify this file to suit your needs.\n"
+            "# Omitted fields inherit Catalyst's built-in defaults.\n"
+            "toolchain:\n"
+            "  name: \"Catalyst Default Toolchain\"\n"
+            "  compiler:\n"
+            "    c:\n"
+            "      executable: \"{}\"\n"
+            "      flags: \"{}\"\n"
+            "    cxx:\n"
+            "      executable: \"{}\"\n"
+            "      flags: \"{}\"\n",
+            defaults->compiler.c.executable,
+            defaults->compiler.c.flags,
+            defaults->compiler.cxx.executable,
+            defaults->compiler.cxx.flags);
         if (!toolchain_file)
             return std::unexpected("Failed to write default toolchain file.");
+    }
+
+    if (const fs::path gitignore_path = parse_args.path / ".gitignore"; !skipExisting(gitignore_path)) {
+        catalyst::logger.debug("Creating .gitignore file: {}", gitignore_path.string());
+        std::ofstream gitignore_file{gitignore_path};
+        gitignore_file << "build/\n"
+                          ".catalyst.log\n"
+                          ".catalyst.log.lock\n"
+                          ".catalyst.logs/\n"
+                          "compile_commands.json\n";
+        if (!gitignore_file)
+            return std::unexpected("Failed to write .gitignore file.");
     }
 
     if (auto res = invokeIDEConfigEmitters(parse_args); !res) {
