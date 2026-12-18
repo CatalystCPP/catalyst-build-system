@@ -50,7 +50,7 @@ Result<FindRes> findSystem(ryml::ConstNodeRef dep, const catalyst::toolchain::To
     std::vector<std::string> lib_dirs;
 
     if (has_explicit_include) {
-        inc_path += " " + catalyst::toolchain::expandTemplate(tc.flags.include_dir, {{"path", *explicit_include}});
+        inc_path += " " + catalyst::toolchain::systemIncludeDirFlag(tc, *explicit_include);
     }
 
     if (has_explicit_lib) {
@@ -86,9 +86,9 @@ Result<FindRes> findSystem(ryml::ConstNodeRef dep, const catalyst::toolchain::To
     if (!has_explicit_include) {
 #if defined(_WIN32)
 #elif defined(__APPLE__)
-        inc_path += " " + catalyst::toolchain::expandTemplate(tc.flags.include_dir, {{"path", "/usr/local/include"}});
+        inc_path += " " + catalyst::toolchain::systemIncludeDirFlag(tc, "/usr/local/include");
 #else
-        inc_path += " " + catalyst::toolchain::expandTemplate(tc.flags.include_dir, {{"path", "/usr/include"}});
+        inc_path += " " + catalyst::toolchain::systemIncludeDirFlag(tc, "/usr/include");
 #endif
     }
 

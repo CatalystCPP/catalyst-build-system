@@ -351,34 +351,4 @@ bool supportsModuleFileDeps(const catalyst::toolchain::ToolchainDef &tc) {
     return true;
 }
 
-std::string yamlQuote(std::string_view value) {
-    std::string quoted;
-    quoted.reserve(value.size() + 2);
-    quoted.push_back('"');
-    for (char c : value) {
-        switch (c) {
-            case '"':
-                quoted += "\\\"";
-                break;
-            case '\\':
-                quoted += "\\\\";
-                break;
-            case '\n':
-                quoted += "\\n";
-                break;
-            case '\r':
-                quoted += "\\r";
-                break;
-            case '\t':
-                quoted += "\\t";
-                break;
-            default:
-                quoted.push_back(c);
-                break;
-        }
-    }
-    quoted.push_back('"');
-    return quoted;
-}
-
 } // namespace catalyst::generate::modules
