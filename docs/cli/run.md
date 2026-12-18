@@ -11,7 +11,6 @@ OPTIONS:
   -h,     --help              Print this help message and exit
   -p,     --profiles TEXT [[common]]  ... 
                               Profile composition to run.
-          --package TEXT      Run a specific workspace member package.
   -P,     --params TEXT ...   Params to pass to the executable.
 ```
 

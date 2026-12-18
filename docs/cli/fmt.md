@@ -12,7 +12,6 @@ OPTIONS:
   -p,     --profiles TEXT [[common]]  ... 
                               Profile composition whose source and include directories are
                               formatted.
-          --check             Check if files are properly formatted without modifying them.
 ```
 
 ## Details

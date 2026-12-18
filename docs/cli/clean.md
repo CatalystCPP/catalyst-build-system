@@ -12,7 +12,6 @@ OPTIONS:
   -p,     --profiles TEXT [[common]]  ... 
                               Profile composition to clean.
   -i,     --intermediates     Clean intermediate files only.
-  -a,     --all-profiles      Clean all profile build directories.
 ```
 
 ## Details

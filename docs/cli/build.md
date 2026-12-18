@@ -22,7 +22,8 @@ OPTIONS:
   -P,     --package TEXT      Build a specific package from the root.
   -p,     --profiles TEXT [[common]]  ... 
                               Profile composition to build.
-  -f,     --features TEXT ... Features to enable.
+  -f,     --features TEXT [{}]  ... 
+                              Features to enable.
           --backend TEXT      Backend to use for generation (ninja, gmake, cob).
 ```
 

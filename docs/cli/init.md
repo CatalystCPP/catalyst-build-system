@@ -17,7 +17,7 @@ OPTIONS:
                               the project type binary, staticlib, sharedlib, or interface
   -v,     --version TEXT [0.0.1]  
                               the project's version
-  -d,     --description TEXT [Your description goes here.]  
+  -d,     --description TEXT [Your Description Goes Here.]  
                               a description for the project
           --provides TEXT     Artifact provided by this project.
           --include-dirs TEXT [[include]]  ... 

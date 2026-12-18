@@ -11,10 +11,8 @@ OPTIONS:
   -h,     --help              Print this help message and exit
   -p,     --profiles TEXT [[common,test]]  ... 
                               Profile composition to test.
-  -f,     --features TEXT ... Features to enable.
   -P,     --params TEXT ...   Params to pass to the test executable.
-  -r,     --rebuild [0]       Force rebuild before testing.
-          --no-build [0]      Skip building before testing.
+  -r,     --rebuild [0]       Rebuild before testing.
 ```
 
 ## Build Behavior
