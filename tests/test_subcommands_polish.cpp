@@ -233,7 +233,96 @@ TEST_CASE("pack includes license/readme, uses /usr prefix for DEB, and cleans _C
     }
 }
 
-TEST_CASE("ide-sync defaults to all IDEs, uses profile build dir, and updates cleanly on re-run", "[ide_sync]") {
+#if defined(__linux__)
+TEST_CASE("install relocates local SHAREDLIB dependencies and preserves non-build-tree RPATHs", "[install]") {
+    if (!catalyst::utils::os::isCommandInstalled("c++") || !catalyst::utils::os::isCommandInstalled("patchelf")) {
+        SKIP("c++ or patchelf not installed");
+    }
+
+    TempDir tmp("install_shared_dep");
+    fs::path dep_dir = tmp.path / "shdep";
+    fs::path dep_build = dep_dir / "build" / "common";
+    fs::path app_dir = tmp.path / "shapp";
+    fs::path app_build = app_dir / "build" / "common";
+    fs::path dist = tmp.path / "dist";
+    fs::create_directories(dep_build);
+    fs::create_directories(app_build);
+
+    writeText(dep_dir / "shdep.cpp", "extern \"C\" int shdep_value() { return 42; }\n");
+    writeText(app_dir / "main.cpp",
+              "extern \"C\" int shdep_value();\nint main() { return shdep_value() == 42 ? 0 : 1; }\n");
+    writeText(app_dir / "catalyst.yaml",
+              "meta:\n"
+              "  min_ver: 2.0.0\n"
+              "manifest:\n"
+              "  name: shapp\n"
+              "  type: BINARY\n"
+              "  dirs:\n"
+              "    include: [include]\n"
+              "    source: [src]\n"
+              "    build: build\n"
+              "dependencies:\n"
+              "  - name: shdep\n"
+              "    source: local\n"
+              "    path: ../shdep\n");
+
+    // Compile libshdep.so into dep_build
+    auto lib_exec = catalyst::processExec({"c++",
+                                           "-shared",
+                                           "-fPIC",
+                                           "-Wl,-soname,libshdep.so",
+                                           (dep_dir / "shdep.cpp").string(),
+                                           "-o",
+                                           (dep_build / "libshdep.so").string()},
+                                          std::nullopt,
+                                          std::nullopt,
+                                          true);
+    REQUIRE(lib_exec.has_value());
+    REQUIRE(lib_exec.value().get() == 0);
+
+    // Compile shapp with both build-tree RPATH and an unrelated /opt/build/lib RPATH
+    auto app_exec = catalyst::processExec({"c++",
+                                           (app_dir / "main.cpp").string(),
+                                           "-L" + dep_build.string(),
+                                           "-lshdep",
+                                           "-Wl,-rpath," + dep_build.string() + ":/opt/build/lib",
+                                           "-o",
+                                           (app_build / "shapp").string()},
+                                          std::nullopt,
+                                          std::nullopt,
+                                          true);
+    REQUIRE(app_exec.has_value());
+    REQUIRE(app_exec.value().get() == 0);
+
+    catalyst::install::Parse args{
+        .source_path = app_dir,
+        .target_path = dist,
+        .profiles = {"common"},
+    };
+    auto res = catalyst::install::action(args);
+    REQUIRE(res.has_value());
+
+    fs::path installed_bin = dist / "bin" / "shapp";
+    fs::path installed_lib = dist / "lib" / "libshdep.so";
+    REQUIRE(fs::exists(installed_bin));
+    REQUIRE(fs::exists(installed_lib));
+
+    auto rpath_out = catalyst::processExecStdout({"patchelf", "--print-rpath", installed_bin.string()});
+    REQUIRE(rpath_out.has_value());
+    CHECK(rpath_out->find("$ORIGIN/../lib") != std::string::npos);
+    CHECK(rpath_out->find("/opt/build/lib") != std::string::npos);
+    CHECK(rpath_out->find(dep_build.string()) == std::string::npos);
+
+    // Remove the build tree completely and verify the installed binary runs and exits 0
+    fs::remove_all(dep_build);
+    fs::remove_all(app_build);
+    auto run_exec = catalyst::processExec({installed_bin.string()}, std::nullopt, std::nullopt, true);
+    REQUIRE(run_exec.has_value());
+    CHECK(run_exec.value().get() == 0);
+}
+#endif
+
+TEST_CASE("ide-sync detects existing IDEs, respects --force-ide, and uses profile build dir", "[ide_sync]") {
     TempDir tmp("ide_sync");
     catalyst::DirectoryChangeGuard dg(tmp.path);
 
@@ -249,33 +338,53 @@ TEST_CASE("ide-sync defaults to all IDEs, uses profile build dir, and updates cl
               "    build: build\n");
     writeText(tmp.path / "catalyst_debug.yaml", "{}\n");
 
-    catalyst::ide_sync::Parse args{
+    // 1. Omitting --ides when no IDE directories exist does nothing and exits cleanly
+    auto empty_res = catalyst::ide_sync::action({
         .profiles = {"common"},
         .ides = {},
         .force_emit_ide = false,
-    };
+    });
+    REQUIRE(empty_res.has_value());
+    CHECK_FALSE(fs::exists(tmp.path / ".vscode"));
+    CHECK_FALSE(fs::exists(tmp.path / ".idea"));
 
-    auto res = catalyst::ide_sync::action(args);
-    REQUIRE(res.has_value());
+    // 2. Explicitly requesting vscode and clion generates configs with profile build dir
+    auto init_res = catalyst::ide_sync::action({
+        .profiles = {"common"},
+        .ides = {catalyst::ide_sync::Parse::IdeType::vsc, catalyst::ide_sync::Parse::IdeType::clion},
+        .force_emit_ide = false,
+    });
+    REQUIRE(init_res.has_value());
 
-    REQUIRE(fs::exists(tmp.path / ".vscode" / "launch.json"));
-    REQUIRE(fs::exists(tmp.path / ".idea" / "runConfigurations" / "Catalyst.xml"));
+    const fs::path launch_path = tmp.path / ".vscode" / "launch.json";
+    const fs::path clion_path = tmp.path / ".idea" / "runConfigurations" / "Catalyst.xml";
+    REQUIRE(fs::exists(launch_path));
+    REQUIRE(fs::exists(clion_path));
+    CHECK(readText(launch_path).find("${workspaceFolder}/build/common/invtool") != std::string::npos);
+    CHECK(readText(clion_path).find("$PROJECT_DIR$/build/common/invtool") != std::string::npos);
 
-    std::string launch_json = readText(tmp.path / ".vscode" / "launch.json");
-    CHECK(launch_json.find("${workspaceFolder}/build/common/invtool") != std::string::npos);
+    // 3. Hand-edit launch.json and re-run without -f (with --ides omitted): must NOT overwrite
+    const std::string custom_launch = R"({"custom": true})"
+                                      "\n";
+    writeText(launch_path, custom_launch);
 
-    std::string clion_xml = readText(tmp.path / ".idea" / "runConfigurations" / "Catalyst.xml");
-    CHECK(clion_xml.find("$PROJECT_DIR$/build/common/invtool") != std::string::npos);
+    auto no_force = catalyst::ide_sync::action({
+        .profiles = {"common", "debug"},
+        .ides = {},
+        .force_emit_ide = false,
+    });
+    REQUIRE_FALSE(no_force.has_value());
+    CHECK(readText(launch_path) == custom_launch);
 
-    // Re-running without -f must update cleanly (with a different profile composition)
-    args.profiles = {"common", "debug"};
-    auto rerun = catalyst::ide_sync::action(args);
-    REQUIRE(rerun.has_value());
-    CHECK(readText(tmp.path / ".vscode" / "launch.json").find("${workspaceFolder}/build/common-debug/invtool")
-          != std::string::npos);
-    CHECK(readText(tmp.path / ".idea" / "runConfigurations" / "Catalyst.xml")
-              .find("$PROJECT_DIR$/build/common-debug/invtool")
-          != std::string::npos);
+    // 4. Re-run with -f (with --ides omitted): auto-detects existing .vscode/.idea and updates them
+    auto with_force = catalyst::ide_sync::action({
+        .profiles = {"common", "debug"},
+        .ides = {},
+        .force_emit_ide = true,
+    });
+    REQUIRE(with_force.has_value());
+    CHECK(readText(launch_path).find("${workspaceFolder}/build/common-debug/invtool") != std::string::npos);
+    CHECK(readText(clion_path).find("$PROJECT_DIR$/build/common-debug/invtool") != std::string::npos);
 }
 
 TEST_CASE("fmt formats .cppm module interfaces, supports --check, and runs at workspace root", "[fmt]") {

@@ -4,7 +4,9 @@
 #include <format>
 #include <fstream>
 #include <ranges>
+#include <sstream>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "catalyst/dir_guard.hpp"
@@ -15,45 +17,82 @@
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/toolchain.hpp"
 #include "catalyst/utils/yaml/configuration.hpp"
+#include "catalyst/utils/yaml/ryml_utils.hpp"
+#include "catalyst/workspace.hpp"
 
 namespace catalyst::install {
 namespace fs = std::filesystem;
 
 namespace {
 #if defined(__linux__)
-bool isBuildTreePath(const fs::path &entry, const fs::path &source_path, const fs::path &build_dir) {
+fs::path normalizePath(const fs::path &p) {
+    std::error_code ec;
+    fs::path norm = fs::weakly_canonical(p, ec);
+    if (ec) {
+        return p.lexically_normal();
+    }
+    return norm;
+}
+
+bool isPathPrefix(const fs::path &prefix, const fs::path &target) {
+    auto pit = prefix.begin();
+    auto tit = target.begin();
+    for (; pit != prefix.end() && tit != target.end(); ++pit, ++tit) {
+        if (*pit != *tit) {
+            return false;
+        }
+    }
+    return pit == prefix.end();
+}
+
+std::vector<fs::path> collectBuildTreeRoots(const fs::path &source_path,
+                                            const fs::path &build_dir,
+                                            const utils::yaml::Configuration &config) {
+    std::vector<fs::path> roots;
+    auto add_root = [&](const fs::path &p) {
+        fs::path norm = normalizePath(p);
+        if (!std::ranges::contains(roots, norm)) {
+            roots.push_back(std::move(norm));
+        }
+    };
+
+    add_root(build_dir);
+    add_root(source_path);
+
+    if (auto ws = catalyst::Workspace::findRoot(source_path)) {
+        add_root(ws->getRoot() / "build");
+        for (const auto &[_, member] : ws->getMembers()) {
+            add_root(member.path);
+        }
+    }
+
+    namespace yaml = catalyst::utils::yaml;
+    ryml::ConstNodeRef deps = yaml::child(config.rootRef(), "dependencies");
+    if (deps.readable() && deps.is_seq()) {
+        for (ryml::ConstNodeRef dep : deps.children()) {
+            auto src = yaml::asString(yaml::child(dep, "source"));
+            if (!src || *src != "local") {
+                continue;
+            }
+            if (auto dep_path = yaml::asString(yaml::child(dep, "path")); dep_path && !dep_path->empty()) {
+                fs::path resolved = fs::path(*dep_path);
+                if (resolved.is_relative()) {
+                    resolved = source_path / resolved;
+                }
+                add_root(resolved);
+            }
+        }
+    }
+
+    return roots;
+}
+
+bool isBuildTreePath(const fs::path &entry, const std::vector<fs::path> &build_tree_roots) {
     if (!entry.is_absolute()) {
         return false;
     }
-    std::error_code ec;
-    fs::path norm_entry = fs::weakly_canonical(entry, ec);
-    if (ec) {
-        norm_entry = entry.lexically_normal();
-    }
-    fs::path norm_build = fs::weakly_canonical(build_dir, ec);
-    if (ec) {
-        norm_build = build_dir.lexically_normal();
-    }
-    fs::path norm_source = fs::weakly_canonical(source_path, ec);
-    if (ec) {
-        norm_source = source_path.lexically_normal();
-    }
-
-    auto is_prefix = [](const fs::path &prefix, const fs::path &target) {
-        auto pit = prefix.begin();
-        auto tit = target.begin();
-        for (; pit != prefix.end() && tit != target.end(); ++pit, ++tit) {
-            if (*pit != *tit) {
-                return false;
-            }
-        }
-        return pit == prefix.end();
-    };
-
-    if (is_prefix(norm_build, norm_entry) || is_prefix(norm_source, norm_entry)) {
-        return true;
-    }
-    return std::ranges::any_of(norm_entry, [](const fs::path &part) { return part == "build"; });
+    fs::path norm_entry = normalizePath(entry);
+    return std::ranges::any_of(build_tree_roots, [&](const fs::path &root) { return isPathPrefix(root, norm_entry); });
 }
 
 bool isElfBinary(const fs::path &path) {
@@ -66,12 +105,25 @@ bool isElfBinary(const fs::path &path) {
     return in.gcount() == 4 && magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F';
 }
 
-void stripBuildTreeRpath(const fs::path &artifact_path, const fs::path &source_path, const fs::path &build_dir) {
-    if (!isElfBinary(artifact_path) || !catalyst::utils::os::isCommandInstalled("patchelf")) {
+void relocateBuildTreeRpath(const fs::path &artifact_path,
+                            const fs::path &install_path,
+                            bool is_shared_lib,
+                            const std::vector<fs::path> &build_tree_roots,
+                            std::unordered_set<std::string> &visited) {
+    if (!isElfBinary(artifact_path)) {
         return;
     }
+    const std::string canonical_key = normalizePath(artifact_path).string();
+    if (!visited.insert(canonical_key).second) {
+        return;
+    }
+    if (!catalyst::utils::os::isCommandInstalled("patchelf")) {
+        return;
+    }
+
     auto rpath_res = catalyst::processExecStdout({"patchelf", "--print-rpath", artifact_path.string()});
     if (!rpath_res) {
+        catalyst::logger.warn("Failed to inspect RPATH on '{}': {}", artifact_path.string(), rpath_res.error());
         return;
     }
     std::string rpath = *rpath_res;
@@ -83,14 +135,14 @@ void stripBuildTreeRpath(const fs::path &artifact_path, const fs::path &source_p
     }
 
     std::vector<std::string> kept;
-    bool modified = false;
+    std::vector<fs::path> stripped_dirs;
     std::size_t start = 0;
     while (start <= rpath.size()) {
         std::size_t colon = rpath.find(':', start);
         std::string entry = (colon == std::string::npos) ? rpath.substr(start) : rpath.substr(start, colon - start);
         if (!entry.empty()) {
-            if (isBuildTreePath(fs::path(entry), source_path, build_dir)) {
-                modified = true;
+            if (isBuildTreePath(fs::path(entry), build_tree_roots)) {
+                stripped_dirs.emplace_back(entry);
             } else {
                 kept.push_back(std::move(entry));
             }
@@ -101,15 +153,75 @@ void stripBuildTreeRpath(const fs::path &artifact_path, const fs::path &source_p
         start = colon + 1;
     }
 
-    if (!modified) {
+    if (stripped_dirs.empty()) {
         return;
+    }
+
+    // Check DT_NEEDED entries against stripped build-tree directories so local shared libraries
+    // are installed alongside the artifact instead of leaving broken links.
+    auto needed_res = catalyst::processExecStdout({"patchelf", "--print-needed", artifact_path.string()});
+    if (!needed_res) {
+        catalyst::logger.warn(
+            "Failed to inspect DT_NEEDED on '{}': {}; leaving RPATH unchanged to avoid breaking runtime lookup.",
+            artifact_path.string(),
+            needed_res.error());
+        return;
+    }
+
+    bool installed_local_shlib = false;
+    std::vector<fs::path> copied_shlibs;
+    std::istringstream needed_stream(*needed_res);
+    std::string needed_lib;
+    while (std::getline(needed_stream, needed_lib)) {
+        while (!needed_lib.empty() && (needed_lib.back() == '\r' || needed_lib.back() == ' ')) {
+            needed_lib.pop_back();
+        }
+        if (needed_lib.empty()) {
+            continue;
+        }
+        for (const auto &dir : stripped_dirs) {
+            fs::path candidate = dir / needed_lib;
+            std::error_code ec;
+            if (fs::exists(candidate, ec) && fs::is_regular_file(candidate, ec)) {
+                fs::path dest_lib_dir = install_path / "lib";
+                fs::path dest_lib = dest_lib_dir / needed_lib;
+                try {
+                    fs::create_directories(dest_lib_dir);
+                    fs::copy_file(candidate, dest_lib, fs::copy_options::overwrite_existing);
+                    catalyst::logger.info(
+                        "Installing shared dependency: {} -> {}", candidate.string(), dest_lib.string());
+                    installed_local_shlib = true;
+                    copied_shlibs.push_back(dest_lib);
+                } catch (const fs::filesystem_error &e) {
+                    catalyst::logger.warn(
+                        "Failed to install shared dependency '{}' to '{}': {}; leaving RPATH unchanged.",
+                        candidate.string(),
+                        dest_lib.string(),
+                        e.what());
+                    return;
+                }
+                break;
+            }
+        }
+    }
+
+    if (installed_local_shlib) {
+        const std::string origin_rpath = is_shared_lib ? "$ORIGIN" : "$ORIGIN/../lib";
+        if (!std::ranges::contains(kept, origin_rpath)) {
+            kept.insert(kept.begin(), origin_rpath);
+        }
     }
 
     if (kept.empty()) {
         catalyst::logger.debug("Removing build-tree RPATH/RUNPATH from '{}'", artifact_path.string());
-        if (auto res = catalyst::processExec(
-                {"patchelf", "--remove-rpath", artifact_path.string()}, std::nullopt, std::nullopt, true)) {
-            (void)res.value().get();
+        auto res = catalyst::processExec(
+            {"patchelf", "--remove-rpath", artifact_path.string()}, std::nullopt, std::nullopt, true);
+        if (!res) {
+            catalyst::logger.warn(
+                "Failed to execute patchelf --remove-rpath on '{}': {}", artifact_path.string(), res.error());
+        } else if (int code = res.value().get(); code != 0) {
+            catalyst::logger.warn(
+                "patchelf --remove-rpath failed on '{}' with exit code {}.", artifact_path.string(), code);
         }
     } else {
         std::string joined = kept[0];
@@ -118,10 +230,19 @@ void stripBuildTreeRpath(const fs::path &artifact_path, const fs::path &source_p
             joined += kept[i];
         }
         catalyst::logger.debug("Updating RPATH/RUNPATH on '{}' to '{}'", artifact_path.string(), joined);
-        if (auto res = catalyst::processExec(
-                {"patchelf", "--set-rpath", joined, artifact_path.string()}, std::nullopt, std::nullopt, true)) {
-            (void)res.value().get();
+        auto res = catalyst::processExec(
+            {"patchelf", "--set-rpath", joined, artifact_path.string()}, std::nullopt, std::nullopt, true);
+        if (!res) {
+            catalyst::logger.warn(
+                "Failed to execute patchelf --set-rpath on '{}': {}", artifact_path.string(), res.error());
+        } else if (int code = res.value().get(); code != 0) {
+            catalyst::logger.warn(
+                "patchelf --set-rpath failed on '{}' with exit code {}.", artifact_path.string(), code);
         }
+    }
+
+    for (const auto &shlib : copied_shlibs) {
+        relocateBuildTreeRpath(shlib, install_path, true, build_tree_roots, visited);
     }
 }
 #endif
@@ -233,7 +354,9 @@ Result<void> action(const Parse &parse_args) {
             }
 #if defined(__linux__)
             if (type == "BINARY" || type == "SHAREDLIB") {
-                stripBuildTreeRpath(dest, source_path, fs::absolute(build_dir));
+                const auto build_tree_roots = collectBuildTreeRoots(source_path, fs::absolute(build_dir), config);
+                std::unordered_set<std::string> visited;
+                relocateBuildTreeRpath(dest, install_path, type == "SHAREDLIB", build_tree_roots, visited);
             }
 #endif
         } else if (required) {

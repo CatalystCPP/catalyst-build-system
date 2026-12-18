@@ -27,7 +27,17 @@ auto catalyst::ide_sync::action(const Parse &parse_args) -> Result<void> {
 
     std::vector<Parse::IdeType> ides = parse_args.ides;
     if (ides.empty()) {
-        ides = {Parse::IdeType::vsc, Parse::IdeType::clion};
+        if (std::filesystem::exists(root_dir / ".vscode")) {
+            ides.push_back(Parse::IdeType::vsc);
+        }
+        if (std::filesystem::exists(root_dir / ".idea")) {
+            ides.push_back(Parse::IdeType::clion);
+        }
+        if (ides.empty()) {
+            catalyst::logger.info("No existing IDE configuration directories (.vscode or .idea) found. "
+                                  "Pass --ides vscode clion to generate them.");
+            return {};
+        }
     }
 
     const std::string build_base = config.getString("manifest.dirs.build").value_or("build");
@@ -46,7 +56,7 @@ auto catalyst::ide_sync::action(const Parse &parse_args) -> Result<void> {
             },
         .target_build_dir = target_build_dir,
         .ides = std::move(ides),
-        .force_emit_ide = true,
+        .force_emit_ide = parse_args.force_emit_ide,
     };
 
     if (auto res = invokeIDEConfigEmitters(init_parse); !res)
