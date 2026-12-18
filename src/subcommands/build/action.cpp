@@ -23,6 +23,7 @@
 #include "catalyst/subcommands/fetch.hpp"
 #include "catalyst/subcommands/generate.hpp"
 #include "catalyst/utils/log/log.hpp"
+#include "catalyst/utils/os/os_defs.hpp"
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/toolchain.hpp"
 #include "catalyst/utils/watcher.hpp"
@@ -51,7 +52,6 @@ struct BuildFailureGuard {
             if (auto hook_res = hooks::onBuildFailure(config); !hook_res) {
                 catalyst::logger.explain(
                     "on-build-failure hook failed: '{}' (original error: '{}')", hook_res.error(), result.error());
-                catalyst::logger.error("on_build_failure hook failed: {}", hook_res.error());
                 result =
                     std::unexpected(result.error() + "\nAdditionally, the on_build_failure hook failed with error: "
                                     + hook_res.error());
@@ -61,6 +61,61 @@ struct BuildFailureGuard {
         }
     }
 };
+
+bool declaresConanDependency(const utils::yaml::Configuration &config) {
+    auto deps = utils::yaml::child(config.rootRef(), "dependencies");
+    if (!deps.readable() || !deps.is_seq())
+        return false;
+    for (auto dep : deps.children()) {
+        if (utils::yaml::asString(utils::yaml::child(dep, "source")) == "conan")
+            return true;
+    }
+    return false;
+}
+
+std::string_view trimTrailingNewlines(std::string_view text) {
+    while (!text.empty() && (text.back() == '\n' || text.back() == '\r'))
+        text.remove_suffix(1);
+    return text;
+}
+
+std::string stripAnsiEscapes(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+        if (text[i] == '\x1b' && i + 1 < text.size()) {
+            if (text[i + 1] == '[') {
+                // CSI sequence: ESC [ ... final byte in 0x40..0x7E
+                i += 2;
+                while (i < text.size() && (static_cast<unsigned char>(text[i]) < 0x40
+                                           || static_cast<unsigned char>(text[i]) > 0x7E)) {
+                    ++i;
+                }
+                if (i < text.size())
+                    ++i;
+                continue;
+            }
+            if (text[i + 1] == ']') {
+                // OSC sequence: ESC ] ... (BEL or ST)
+                i += 2;
+                while (i < text.size()) {
+                    if (text[i] == '\x07') {
+                        ++i;
+                        break;
+                    }
+                    if (text[i] == '\x1b' && i + 1 < text.size() && text[i + 1] == '\\') {
+                        i += 2;
+                        break;
+                    }
+                    ++i;
+                }
+                continue;
+            }
+        }
+        out.push_back(text[i++]);
+    }
+    return out;
+}
 
 struct PackageInfo {
     std::string name;
@@ -773,17 +828,19 @@ Result<void> action(const Parse &parse_args) {
         config = utils::yaml::Configuration{parse_args.profiles};
         BuildFailureGuard guard{config, result};
 
-        catalyst::logger.info("Running pre-build hooks.");
+        if (declaresConanDependency(config) && !catalyst::utils::os::isCommandInstalled("conan")) {
+            catalyst::logger.warn("conan is not installed or not in PATH.");
+        }
+
+        catalyst::logger.debug("Running pre-build hooks.");
         if (auto res = hooks::preBuild(config); !res) {
-            catalyst::logger.error("Pre-build hook failed: {}", res.error());
-            result = std::unexpected(res.error());
+            result = std::unexpected(std::format("Pre-build hook failed: {}", res.error()));
             return;
         }
 
-        catalyst::logger.info("Running pre-generate hooks.");
+        catalyst::logger.debug("Running pre-generate hooks.");
         if (auto res = hooks::preGenerate(config); !res) {
-            catalyst::logger.error("Pre-generate hook failed: {}", res.error());
-            result = std::unexpected(res.error());
+            result = std::unexpected(std::format("Pre-generate hook failed: {}", res.error()));
             return;
         }
 
@@ -865,8 +922,8 @@ Result<void> action(const Parse &parse_args) {
             const fs::path toolchain_store = build_dir / catalyst::toolchain::RESOLVED_TOOLCHAIN_STORE_FILENAME;
             auto toolchain_changed = toolchainChanged(config, toolchain_store, generator);
             if (!toolchain_changed) {
-                catalyst::logger.error("Failed to resolve toolchain state: {}", toolchain_changed.error());
-                result = std::unexpected(toolchain_changed.error());
+                result =
+                    std::unexpected(std::format("Failed to resolve toolchain state: {}", toolchain_changed.error()));
                 return;
             }
             if (*toolchain_changed) {
@@ -906,8 +963,7 @@ Result<void> action(const Parse &parse_args) {
                                                    .backend = parse_args.backend,
                                                    .skip_pre_generate = true});
             if (!res) {
-                catalyst::logger.error("Failed to generate build files: {}", res.error());
-                result = std::unexpected(res.error());
+                result = std::unexpected(std::format("Failed to generate build files: {}", res.error()));
                 return;
             }
         }
@@ -915,16 +971,31 @@ Result<void> action(const Parse &parse_args) {
         catalyst::logger.info("Building project.");
         std::vector<std::string> build_command = {generator, "-C", build_dir};
 
-        if (int res = catalyst::processExec(std::move(build_command)).value().get(); res != 0) {
-            catalyst::logger.error("Failed to build project.");
-            result = std::unexpected(std::format("Build process failed. {} exited with code: {}", generator, res));
+        auto exec_res = catalyst::processExecCaptured(std::move(build_command));
+        if (!exec_res) {
+            result =
+                std::unexpected(std::format("Failed to launch build backend '{}': {}", generator, exec_res.error()));
+            return;
+        }
+        if (exec_res->exit_code != 0) {
+            const std::string stderr_clean = stripAnsiEscapes(trimTrailingNewlines(exec_res->stderr_output));
+            const std::string stdout_clean = stripAnsiEscapes(trimTrailingNewlines(exec_res->stdout_output));
+            if (!stderr_clean.empty()) {
+                catalyst::logger.logToFile(LogLevel::ERROR,
+                                           std::format("Build backend '{}' stderr:\n{}", generator, stderr_clean));
+            }
+            if (!stdout_clean.empty()) {
+                catalyst::logger.logToFile(LogLevel::ERROR,
+                                           std::format("Build backend '{}' stdout:\n{}", generator, stdout_clean));
+            }
+            result = std::unexpected(
+                std::format("Build process failed. {} exited with code: {}", generator, exec_res->exit_code));
             return;
         }
 
         catalyst::logger.info("Generating compile commands.");
         if (auto res = generateCompileCommands(build_dir, generator); !res) {
-            catalyst::logger.error("Failed to generate compile commands: {}", res.error());
-            result = res;
+            result = std::unexpected(std::format("Failed to generate compile commands: {}", res.error()));
             return;
         }
 
@@ -964,10 +1035,9 @@ Result<void> action(const Parse &parse_args) {
             }
         }
 
-        catalyst::logger.info("Running post-build hooks.");
+        catalyst::logger.debug("Running post-build hooks.");
         if (auto res = hooks::postBuild(config); !res) {
-            catalyst::logger.error("Post-build hook failed: {}", res.error());
-            result = res;
+            result = std::unexpected(std::format("Post-build hook failed: {}", res.error()));
             return;
         }
     };

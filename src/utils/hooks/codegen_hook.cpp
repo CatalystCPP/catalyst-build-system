@@ -76,10 +76,10 @@ executeCodegenHook(ryml::ConstNodeRef item, std::string_view hook_name, const Ho
         return res;
     };
 
-    catalyst::logger.explain("Codegen hook '{}' declared inputs ({}): [{}]", hook_name, abs_inputs.size(),
-                             format_list(abs_inputs));
-    catalyst::logger.explain("Codegen hook '{}' declared outputs ({}): [{}]", hook_name, abs_outputs.size(),
-                             format_list(abs_outputs));
+    catalyst::logger.explain(
+        "Codegen hook '{}' declared inputs ({}): [{}]", hook_name, abs_inputs.size(), format_list(abs_inputs));
+    catalyst::logger.explain(
+        "Codegen hook '{}' declared outputs ({}): [{}]", hook_name, abs_outputs.size(), format_list(abs_outputs));
     catalyst::logger.explain("Codegen hook '{}' template command: '{}'", hook_name, orig_cmd);
 
     auto sub_res = substituteCmdArgs(orig_cmd, inputs, outputs, hook_name);
@@ -131,23 +131,27 @@ executeCodegenHook(ryml::ConstNodeRef item, std::string_view hook_name, const Ho
         catalyst::logger.debug("[Catalyst Hook: {}] Running codegen: {}", hook_name, cmd);
         auto start_time = std::chrono::steady_clock::now();
         auto process = catalyst::processExec(shellCmd(cmd), std::nullopt, environment);
-        auto elapsed_ms =
-            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count();
         if (!process) {
             catalyst::logger.explain("Codegen hook '{}' execution failed: {}", hook_name, process.error());
-            return std::unexpected(std::format("Hook '{}' codegen execution failed: {}", hook_name, process.error()));
+            return std::unexpected(
+                std::format("Hook '{}' codegen '{}' execution failed: {}", hook_name, cmd, process.error()));
         }
-        if (process->get() != 0) {
-            catalyst::logger.explain("Codegen hook '{}' exited with code {} (duration: {} ms)", hook_name,
-                                     process->get(), elapsed_ms);
-            return std::unexpected(std::format("Hook '{}' codegen failed: {}", hook_name, cmd));
+        const int exit_code = process->get();
+        auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time)
+                .count();
+        if (exit_code != 0) {
+            catalyst::logger.explain(
+                "Codegen hook '{}' exited with code {} (duration: {} ms)", hook_name, exit_code, elapsed_ms);
+            return std::unexpected(
+                std::format("Hook '{}' codegen '{}' failed with exit code {}", hook_name, cmd, exit_code));
         }
         catalyst::logger.explain("Codegen hook '{}' succeeded in {} ms (exit code: 0)", hook_name, elapsed_ms);
 
         for (const auto &out : outputs) {
             if (!std::filesystem::exists(out)) {
-                catalyst::logger.explain("Codegen hook '{}' warning: declared output '{}' was not found after execution",
-                                         hook_name, out);
+                catalyst::logger.explain(
+                    "Codegen hook '{}' warning: declared output '{}' was not found after execution", hook_name, out);
             }
         }
     } else {

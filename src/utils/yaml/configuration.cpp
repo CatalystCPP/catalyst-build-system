@@ -458,8 +458,8 @@ void mergeHelper(ryml::Tree &composite, const std::string &new_profile_name, rym
         std::string default_val = default_node ? asString(*default_node).value_or("") : "";
 
         if (!current_val.empty() && current_val != incoming_val && current_val != default_val) {
-            catalyst::logger.info("Profile '{}' overrides '{}'", new_profile_name, dotpath);
-            catalyst::logger.debug("'{}': '{}' -> '{}'", dotpath, current_val, incoming_val);
+            catalyst::logger.debug(
+                "Profile '{}' overrides '{}' ('{}' -> '{}')", new_profile_name, dotpath, current_val, incoming_val);
         }
     };
 
@@ -768,7 +768,6 @@ void merge(ryml::Tree &composite, const std::string &profile_name, const fs::pat
                                  profile_name);
 
     if (!fs::exists(profile_path)) {
-        catalyst::logger.error("Profile {} not found in {} or CATALYST.yaml", profile_name, profile_path.string());
         if (explainingComposition())
             catalyst::logger.explain(
                 "Missing profile '{}': file '{}' does not exist and profile is not defined in CATALYST.yaml.",

@@ -39,11 +39,14 @@ Result<void> executeHook(const catalyst::utils::yaml::Configuration &configurati
         return {};
     }
 
+    catalyst::logger.info("Running {} hooks.", hook_name);
+
     if (auto sync_result = configuration.syncHookState(hook_name); !sync_result)
         return std::unexpected(std::format("Hook '{}' introspection setup failed: {}", hook_name, sync_result.error()));
     const catalyst::hooks::HookEnvironment environment = configuration.hookEnvironment(hook_name);
 
-    catalyst::logger.explain("Hook tracking limitation: Catalyst tracks hook execution but cannot track undeclared inputs or opaque side effects produced by external hook commands.");
+    catalyst::logger.explain("Hook tracking limitation: Catalyst tracks hook execution but cannot track undeclared "
+                             "inputs or opaque side effects produced by external hook commands.");
     catalyst::logger.explain("Hook working directory: '{}'", std::filesystem::current_path().string());
     std::string env_summary;
     for (const auto &[k, v] : environment) {
@@ -62,7 +65,8 @@ Result<void> executeHook(const catalyst::utils::yaml::Configuration &configurati
         items.push_back(hook_node);
     }
 
-    catalyst::logger.explain("Registered {} hook action(s) for lifecycle event '{}'", items.empty() ? 1 : items.size(), hook_name);
+    catalyst::logger.explain(
+        "Registered {} hook action(s) for lifecycle event '{}'", items.empty() ? 1 : items.size(), hook_name);
 
     if (!items.empty()) {
         size_t idx = 0;
@@ -87,7 +91,8 @@ Result<void> executeHook(const catalyst::utils::yaml::Configuration &configurati
                     hook_name));
             }
             if (!res) {
-                catalyst::logger.explain("Hook action #{}/{} for '{}' failed: {}", idx, items.size(), hook_name, res.error());
+                catalyst::logger.explain(
+                    "Hook action #{}/{} for '{}' failed: {}", idx, items.size(), hook_name, res.error());
                 return res;
             }
         }
@@ -97,13 +102,23 @@ Result<void> executeHook(const catalyst::utils::yaml::Configuration &configurati
         std::vector<std::string> cmd = catalyst::hooks::shellCmd(*command);
         auto start_time = std::chrono::steady_clock::now();
         auto res = catalyst::processExec(std::move(cmd), std::nullopt, environment);
-        auto elapsed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time).count();
-        if (!res || res->get()) {
-            int code = res ? res->get() : -1;
-            catalyst::logger.explain("Hook '{}' command exited with code {} (duration: {} ms)", hook_name, code, elapsed_ms);
-            return std::unexpected(std::format("Hook '{}' command failed: {}", hook_name, *command));
+        if (!res) {
+            catalyst::logger.explain("Hook '{}' command execution failed: {}", hook_name, res.error());
+            return std::unexpected(
+                std::format("Hook '{}' command '{}' execution failed: {}", hook_name, *command, res.error()));
         }
-        catalyst::logger.explain("Hook '{}' command completed successfully in {} ms (exit code: 0)", hook_name, elapsed_ms);
+        const int exit_code = res->get();
+        auto elapsed_ms =
+            std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start_time)
+                .count();
+        if (exit_code != 0) {
+            catalyst::logger.explain(
+                "Hook '{}' command exited with code {} (duration: {} ms)", hook_name, exit_code, elapsed_ms);
+            return std::unexpected(
+                std::format("Hook '{}' command '{}' failed with exit code {}", hook_name, *command, exit_code));
+        }
+        catalyst::logger.explain(
+            "Hook '{}' command completed successfully in {} ms (exit code: 0)", hook_name, elapsed_ms);
     }
 
     catalyst::logger.debug("Hook finished successfully: {}", hook_name);

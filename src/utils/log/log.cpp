@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <filesystem>
 #include <iostream>
 #include <iterator>
@@ -232,8 +233,10 @@ std::filesystem::path invocationLogPath() {
     // Constructed before LogT completes, so this outlives its final flush.
     static std::unique_ptr<LogFileLock> active_lock;
     try {
-        const bool is_machine_invoked = std::getenv("CATALYST_MACHINE") != nullptr;
-        const char *inherited_env = is_machine_invoked ? std::getenv("CATALYST_LOG_PATH") : nullptr;
+        const char *hook_env = std::getenv("CATALYST_HOOK");
+        const bool is_hook_invoked = hook_env != nullptr && std::string_view{hook_env} == "1";
+        const bool is_nested_invoked = std::getenv("CATALYST_MACHINE") != nullptr || is_hook_invoked;
+        const char *inherited_env = is_nested_invoked ? std::getenv("CATALYST_LOG_PATH") : nullptr;
         const std::string_view inherited = (inherited_env != nullptr) ? inherited_env : "";
 
         const auto latest = fs::absolute(".catalyst.log");
@@ -245,7 +248,7 @@ std::filesystem::path invocationLogPath() {
             throw std::runtime_error("cannot lock log directory");
         }
 
-        const auto selected = selectInvocationLog(directory, latest, is_machine_invoked, inherited);
+        const auto selected = selectInvocationLog(directory, latest, is_nested_invoked, inherited);
         active_lock = std::make_unique<LogFileLock>(selected.string() + ".lock", true);
         if (!active_lock->isLocked()) {
             throw std::runtime_error("cannot lock invocation log");
@@ -257,6 +260,36 @@ std::filesystem::path invocationLogPath() {
         std::println(std::cerr, "Warning: cannot initialize Catalyst log: {}", error.what());
         return {};
     }
+}
+
+std::string formatLocalTimestamp(const std::chrono::system_clock::time_point &now) {
+    const std::time_t raw_time = std::chrono::system_clock::to_time_t(now);
+    std::tm local_tm{};
+#ifdef _WIN32
+    if (localtime_s(&local_tm, &raw_time) != 0)
+        return std::format("{:%Y-%m-%d %H:%M:%S}", std::chrono::floor<std::chrono::seconds>(now));
+#else
+    if (localtime_r(&raw_time, &local_tm) == nullptr)
+        return std::format("{:%Y-%m-%d %H:%M:%S}", std::chrono::floor<std::chrono::seconds>(now));
+#endif
+    char buf[32]{};
+    if (std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &local_tm) == 0)
+        return std::format("{:%Y-%m-%d %H:%M:%S}", std::chrono::floor<std::chrono::seconds>(now));
+    return std::string{buf};
+}
+
+std::string formatUtcIsoTimestamp(const std::chrono::system_clock::time_point &now) {
+    return std::format("{:%Y-%m-%dT%H:%M:%SZ}", std::chrono::floor<std::chrono::nanoseconds>(now));
+}
+
+bool streamIsStyled(bool use_stderr) {
+    if (std::getenv("NO_COLOR") != nullptr)
+        return false;
+#ifdef _WIN32
+    return _isatty(_fileno(use_stderr ? stderr : stdout)) != 0;
+#else
+    return isatty(use_stderr ? STDERR_FILENO : STDOUT_FILENO) != 0;
+#endif
 }
 
 std::string escapeJsonString(const std::string &input) {
@@ -340,14 +373,13 @@ LogT::LogT()
     log_file << generateJsonLogEvent(now, LogLevel::DBG, "begin session") << "\n";
 #else
 #if FF_catalyst__log_machine_info
-    log_file << std::format(
-        R"({{"event":"begin_session","timestamp":"{:%Y-%m-%d %H:%M:%S}","hostname":"{}","pid":{}}})",
-        now,
-        this->hostname,
-        this->pid)
+    log_file << std::format(R"({{"event":"begin_session","timestamp":"{}","hostname":"{}","pid":{}}})",
+                            formatUtcIsoTimestamp(now),
+                            this->hostname,
+                            this->pid)
              << "\n";
 #else
-    log_file << std::format(R"({{"event":"begin_session","timestamp":"{:%Y-%m-%d %H:%M:%S}"}})", now) << "\n";
+    log_file << std::format(R"({{"event":"begin_session","timestamp":"{}"}})", formatUtcIsoTimestamp(now)) << "\n";
 #endif
 #endif
     log_file.flush();
@@ -369,13 +401,13 @@ LogT::~LogT() {
 #else
     // Destructor assumes single thread or end of life
 #if FF_catalyst__log_machine_info
-    log_file << std::format(R"({{"event":"end_session","timestamp":"{:%Y-%m-%d %H:%M:%S}","hostname":"{}","pid":{}}})",
-                            now,
+    log_file << std::format(R"({{"event":"end_session","timestamp":"{}","hostname":"{}","pid":{}}})",
+                            formatUtcIsoTimestamp(now),
                             this->hostname,
                             this->pid)
              << "\n";
 #else
-    log_file << std::format(R"({{"event":"end_session","timestamp":"{:%Y-%m-%d %H:%M:%S}"}})", now) << "\n";
+    log_file << std::format(R"({{"event":"end_session","timestamp":"{}"}})", formatUtcIsoTimestamp(now)) << "\n";
 #endif
     if (log_file.is_open()) {
         log_file.close();
@@ -406,6 +438,16 @@ void LogT::close() const {
     if (log_file.is_open()) {
         log_file.close();
     }
+}
+
+void LogT::logToFile(LogLevel level, std::string_view message) const {
+    std::lock_guard<std::mutex> lock(logging_mt);
+    if (!log_file.is_open()) {
+        return;
+    }
+    auto now = std::chrono::system_clock::now();
+    log_file << generateJsonLogEvent(now, level, std::string{message}) << '\n';
+    log_file.flush();
 }
 
 void LogT::logImpl(LogLevel level, const std::string &message) const {
@@ -452,10 +494,16 @@ void LogT::logImpl(LogLevel level, const std::string &message) const {
                 break;
         }
 
-        std::ostream &sink = (g_console_to_stderr || level == LogLevel::ERROR) ? std::cerr : std::cout;
-        std::string time_str = std::format("{:%Y-%m-%d %H:%M:%S}", now);
-        std::string log_str = std::format("[{}] {}", level, message);
-        sink << time_str << " " << color << log_str << RESET << '\n';
+        const bool use_stderr = g_console_to_stderr || level == LogLevel::WARN || level == LogLevel::ERROR;
+        std::ostream &sink = use_stderr ? std::cerr : std::cout;
+        const bool styled = streamIsStyled(use_stderr);
+        const std::string time_str = formatLocalTimestamp(now);
+        const std::string log_str = std::format("[{}] {}", level, message);
+        if (styled) {
+            sink << time_str << " " << color << log_str << RESET << '\n';
+        } else {
+            sink << time_str << " " << log_str << '\n';
+        }
         sink.flush();
     }
 }
@@ -502,13 +550,7 @@ std::string indentLines(std::string_view text, std::string_view indent) {
 }
 
 bool stderrIsStyled() {
-    if (std::getenv("NO_COLOR") != nullptr)
-        return false;
-#ifdef _WIN32
-    return _isatty(_fileno(stderr)) != 0;
-#else
-    return isatty(STDERR_FILENO) != 0;
-#endif
+    return streamIsStyled(true);
 }
 
 void unsetEnvironment(const char *name) {
@@ -791,22 +833,23 @@ void LogT::collectExplainChild(const std::unordered_map<std::string, std::string
         writeReport(std::format("- **Child {}** ({}): no explanation records were forwarded.\n", role, status));
         return;
     }
-    writeReport(std::format("- **Child {}** ({}), forwarded records:\n\n{}\n", role, status, indentLines(forwarded, "  ")));
+    writeReport(
+        std::format("- **Child {}** ({}), forwarded records:\n\n{}\n", role, status, indentLines(forwarded, "  ")));
 }
 
 std::string LogT::generateJsonLogEvent(const std::chrono::system_clock::time_point &now,
                                        LogLevel level,
                                        const std::string &message) const {
+    const std::string ts = formatUtcIsoTimestamp(now);
 #if FF_catalyst__log_machine_info
-    return std::format(R"({{"timestamp":"{:%Y-%m-%d %H:%M:%S}","level":"{}","message":"{}","hostname":"{}","pid":{}}})",
-                       now,
+    return std::format(R"({{"timestamp":"{}","level":"{}","message":"{}","hostname":"{}","pid":{}}})",
+                       ts,
                        level,
                        escapeJsonString(message),
                        this->hostname,
                        this->pid);
 #else
-    return std::format(
-        R"({{"timestamp":"{:%Y-%m-%d %H:%M:%S}","level":"{}","message":"{}"}})", now, level, escapeJsonString(message));
+    return std::format(R"({{"timestamp":"{}","level":"{}","message":"{}"}})", ts, level, escapeJsonString(message));
 #endif
 }
 
