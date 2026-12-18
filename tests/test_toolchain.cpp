@@ -47,6 +47,26 @@ TEST_CASE("Template Expansion", "[toolchain]") {
     }
 }
 
+TEST_CASE("System include directory flag derivation", "[toolchain]") {
+    ToolchainDef tc;
+
+    SECTION("GCC/Clang default derives -isystem") {
+        tc.flags.include_dir = "-I{path}";
+        CHECK(systemIncludeDirFlag(tc, "/opt/include") == "-isystem /opt/include");
+    }
+
+    SECTION("MSVC /I derives /external:I") {
+        tc.flags.include_dir = "/I\"{path}\"";
+        CHECK(systemIncludeDirFlag(tc, "C:/vcpkg/include") == "/external:I\"C:/vcpkg/include\"");
+    }
+
+    SECTION("Explicit system_include_dir takes precedence") {
+        tc.flags.include_dir = "-I{path}";
+        tc.flags.system_include_dir = "-isystem{path}";
+        CHECK(systemIncludeDirFlag(tc, "/opt/include") == "-isystem/opt/include");
+    }
+}
+
 TEST_CASE("Native toolchain shared-library defaults", "[toolchain]") {
     auto defaults = resolveToolchain(std::nullopt);
     REQUIRE(defaults.has_value());

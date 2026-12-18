@@ -3,6 +3,7 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <CLI11.hpp>
@@ -13,6 +14,8 @@
 #include "catalyst/workspace.hpp"
 
 namespace catalyst::fetch {
+inline constexpr std::string_view FETCH_STATE_FILENAME = ".catalyst_fetched";
+
 struct Parse {
     std::vector<std::string> profiles;
     std::optional<Workspace> workspace;
@@ -21,6 +24,10 @@ struct Parse {
     bool regen = false;         ///< Propagate --regen to local/git Catalyst dependencies.
     std::filesystem::path executable_path{"catalyst"};
 };
+
+/// Deterministic snapshot of declared dependencies and lockfile state for fetch freshness checks.
+[[nodiscard]] std::string fetchState(const utils::yaml::Configuration &config,
+                                     const std::optional<Workspace> &workspace);
 
 std::pair<CLI::App *, std::unique_ptr<Parse>> parse(CLI::App &app);
 Result<void> action(const Parse &);

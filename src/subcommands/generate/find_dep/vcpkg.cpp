@@ -178,21 +178,20 @@ void appendScannedLibs(std::string &libs,
 // Resolves the link flags contributed by a single vcpkg package. Prefers the
 // package's pkg-config file; otherwise scans its lib/ directory for archives /
 // shared objects and converts each into the toolchain's library token.
-// @p fabricate_if_missing controls whether a bare `-l<name>` is emitted when the
-// package has no lib/ directory at all (used only for an explicitly requested
-// dependency, never for auto-discovered transitive ones).
+// @p require_installed controls whether a missing package is treated as an
+// error (true for explicitly declared dependencies, false for transitive ones).
 struct ResolvedVcpkgPackage {
     FindRes flags;
     bool pkg_config_expanded_dependencies = false;
 };
 
-ResolvedVcpkgPackage resolveVcpkgPackage(const fs::path &installed_root,
-                                         const std::string &name,
-                                         const std::string &triplet,
-                                         const std::string &linkage,
-                                         const catalyst::toolchain::ToolchainDef &tc,
-                                         bool fabricate_if_missing,
-                                         bool use_pkg_config) {
+Result<ResolvedVcpkgPackage> resolveVcpkgPackage(const fs::path &installed_root,
+                                                 const std::string &name,
+                                                 const std::string &triplet,
+                                                 const std::string &linkage,
+                                                 const catalyst::toolchain::ToolchainDef &tc,
+                                                 bool require_installed,
+                                                 bool use_pkg_config) {
     fs::path lib_path = installed_root / triplet / "lib";
 
     fs::path pkg_config_dir = lib_path / "pkgconfig";
@@ -223,7 +222,7 @@ ResolvedVcpkgPackage resolveVcpkgPackage(const fs::path &installed_root,
             catalyst::logger.debug("Resolved via pkg-config: L='{}' l='{}'", link_dirs, link_libs);
             FindRes result{.lib_path = "", .inc_path = "", .libs = "", .lib_dirs = {}};
             appendPkgConfigLibs(result, link_dirs, link_libs, tc);
-            return {.flags = std::move(result), .pkg_config_expanded_dependencies = true};
+            return ResolvedVcpkgPackage{.flags = std::move(result), .pkg_config_expanded_dependencies = true};
         }
         catalyst::logger.warn("pkg-config failed for {}, falling back.", name);
     }
@@ -233,13 +232,20 @@ ResolvedVcpkgPackage resolveVcpkgPackage(const fs::path &installed_root,
     std::string libs;
     std::vector<std::string> lib_dirs;
 
+    const bool has_info = packageInfoList(installed_root, name, triplet).has_value();
     const bool has_artifacts = packageHasArtifacts(installed_root, name, triplet);
-    if ((linkage == "static" || linkage == "shared") && !has_artifacts) {
-        catalyst::logger.warn(
-            "Could not find installed artifacts for vcpkg package '{}' under: {}", name, installed_root.string());
-        if (fabricate_if_missing) {
-            libs += " " + catalyst::toolchain::expandTemplate(tc.flags.lib, {{"name", name}});
+    if (!has_info && !has_artifacts) {
+        if (require_installed) {
+            return std::unexpected(
+                std::format("Required vcpkg package '{}' (triplet '{}') is not installed under '{}'. "
+                            "Run 'catalyst fetch' (or 'catalyst build --force-refetch') to install dependencies.",
+                            name,
+                            triplet,
+                            installed_root.string()));
         }
+        catalyst::logger.warn("Could not find installed artifacts for transitive vcpkg package '{}' under: {}",
+                              name,
+                              installed_root.string());
     }
 
     library_path += " " + catalyst::toolchain::expandTemplate(tc.flags.lib_dir, {{"path", lib_path.string()}});
@@ -250,8 +256,8 @@ ResolvedVcpkgPackage resolveVcpkgPackage(const fs::path &installed_root,
         appendScannedLibs(libs, installed_root, name, triplet, tc);
     }
 
-    return {.flags = {.lib_path = library_path, .inc_path = "", .libs = libs, .lib_dirs = lib_dirs},
-            .pkg_config_expanded_dependencies = false};
+    return ResolvedVcpkgPackage{.flags = {.lib_path = library_path, .inc_path = "", .libs = libs, .lib_dirs = lib_dirs},
+                                .pkg_config_expanded_dependencies = false};
 }
 } // namespace
 
@@ -371,29 +377,28 @@ findVcpkg(const std::string &build_dir, ryml::ConstNodeRef dep, const catalyst::
 
     fs::path installed_root = fs::absolute(fs::path(build_dir) / "vcpkg_installed");
     if (!fs::is_directory(installed_root)) {
-        const char *vcpkg_root_env = std::getenv("VCPKG_ROOT");
-        if (vcpkg_root_env == nullptr) {
-            return std::unexpected(
-                std::format("No manifest install exists and VCPKG_ROOT is not set for '{}'.", dep_name));
-        }
-        installed_root = fs::path(vcpkg_root_env) / "installed";
-        catalyst::logger.warn("Using the legacy global vcpkg installed tree for '{}'. Run 'catalyst fetch' to create "
-                              "the profile-local manifest installation.",
-                              dep_name);
+        return std::unexpected(
+            std::format("vcpkg manifest installation not found at '{}' for dependency '{}'. "
+                        "Run 'catalyst fetch' (or 'catalyst build --force-refetch') to install dependencies.",
+                        installed_root.string(),
+                        dep_name));
     }
 
     catalyst::logger.debug("Resolving vcpkg dependency: {}", dep_name);
-    ResolvedVcpkgPackage root = resolveVcpkgPackage(installed_root,
-                                                    dep_name,
-                                                    triplet,
-                                                    linkage,
-                                                    tc,
-                                                    /*fabricate_if_missing=*/true,
-                                                    /*use_pkg_config=*/transitive);
+    auto root_res = resolveVcpkgPackage(installed_root,
+                                        dep_name,
+                                        triplet,
+                                        linkage,
+                                        tc,
+                                        /*require_installed=*/true,
+                                        /*use_pkg_config=*/transitive);
+    if (!root_res) {
+        return std::unexpected(root_res.error());
+    }
+    ResolvedVcpkgPackage root = std::move(*root_res);
     FindRes result = std::move(root.flags);
-    result.inc_path += " "
-                       + catalyst::toolchain::expandTemplate(
-                           tc.flags.include_dir, {{"path", (installed_root / triplet / "include").string()}});
+    result.inc_path +=
+        " " + catalyst::toolchain::systemIncludeDirFlag(tc, (installed_root / triplet / "include").string());
 
     if (!transitive || root.pkg_config_expanded_dependencies) {
         return result;
@@ -421,16 +426,19 @@ findVcpkg(const std::string &build_dir, ryml::ConstNodeRef dep, const catalyst::
 
     for (const std::string &tdep : vcpkgTransitiveClosure(db, dep_name, triplet, is_real_port)) {
         catalyst::logger.debug("Resolving transitive vcpkg dependency of {}: {}", dep_name, tdep);
-        ResolvedVcpkgPackage resolved = resolveVcpkgPackage(installed_root,
-                                                            tdep,
-                                                            triplet,
-                                                            linkage,
-                                                            tc,
-                                                            /*fabricate_if_missing=*/false,
-                                                            /*use_pkg_config=*/false);
-        result.lib_path += resolved.flags.lib_path;
-        result.libs += resolved.flags.libs;
-        result.lib_dirs.insert(result.lib_dirs.end(), resolved.flags.lib_dirs.begin(), resolved.flags.lib_dirs.end());
+        auto resolved = resolveVcpkgPackage(installed_root,
+                                            tdep,
+                                            triplet,
+                                            linkage,
+                                            tc,
+                                            /*require_installed=*/false,
+                                            /*use_pkg_config=*/false);
+        if (!resolved) {
+            return std::unexpected(resolved.error());
+        }
+        result.lib_path += resolved->flags.lib_path;
+        result.libs += resolved->flags.libs;
+        result.lib_dirs.insert(result.lib_dirs.end(), resolved->flags.lib_dirs.begin(), resolved->flags.lib_dirs.end());
     }
 
     return result;

@@ -16,6 +16,7 @@
 #include "catalyst/hooks.hpp"
 #include "catalyst/process_exec.hpp"
 #include "catalyst/subcommands/fetch.hpp"
+#include "catalyst/subcommands/generate.hpp"
 #include "catalyst/utils/log/log.hpp"
 #include "catalyst/utils/result.hpp"
 #include "catalyst/utils/toolchain.hpp"
@@ -539,6 +540,34 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
 
 } // namespace
 
+std::string fetchState(const utils::yaml::Configuration &config, const std::optional<Workspace> &workspace) {
+    namespace yaml = utils::yaml;
+    std::string state = "v1\n";
+    if (auto deps = yaml::child(config.rootRef(), "dependencies"); deps.readable()) {
+        state += "dependencies:\n";
+        state += yaml::emitYaml(deps);
+        state += "\n";
+    } else {
+        state += "dependencies: []\n";
+    }
+
+    fs::path lockfile_path = workspace ? (workspace->getRoot() / "catalyst.lock") : fs::path("catalyst.lock");
+    std::error_code ec;
+    if (fs::exists(lockfile_path, ec) && !ec) {
+        std::ifstream lock_in{lockfile_path, std::ios::binary};
+        if (lock_in) {
+            state += "lockfile:\n";
+            state.append(std::istreambuf_iterator<char>{lock_in}, std::istreambuf_iterator<char>{});
+            state += "\n";
+        } else {
+            state += "lockfile: <unreadable>\n";
+        }
+    } else {
+        state += "lockfile: <none>\n";
+    }
+    return state;
+}
+
 Result<void> action(const Parse &parse_args) {
     catalyst::logger.debug("Fetch subcommand invoked.");
     catalyst::logger.debug("Composing profiles.");
@@ -594,6 +623,10 @@ Result<void> action(const Parse &parse_args) {
 
     namespace yaml = utils::yaml;
     std::string build_dir = config.getBuildDir().string();
+    if (!parse_args.local_only) {
+        std::error_code ec;
+        fs::remove(fs::path(build_dir) / FETCH_STATE_FILENAME, ec);
+    }
     if (auto deps = yaml::child(config.rootRef(), "dependencies"); deps.readable() && deps.is_seq()) {
         std::vector<ryml::ConstNodeRef> parallel_deps;
         std::vector<ryml::ConstNodeRef> serial_deps;
@@ -718,6 +751,17 @@ Result<void> action(const Parse &parse_args) {
         catalyst::logger.debug("Running post-fetch hooks.");
         if (auto res = hooks::postFetch(config); !res)
             return res;
+
+        std::error_code ec;
+        fs::create_directories(build_dir, ec);
+        const fs::path fetch_state_path = fs::path(build_dir) / FETCH_STATE_FILENAME;
+        std::ofstream fetch_state_out{fetch_state_path, std::ios::binary | std::ios::trunc};
+        if (fetch_state_out) {
+            fetch_state_out << fetchState(config, parse_args.workspace);
+        }
+        // Invalidate the generated build file state so the next build regenerates
+        // with the freshly fetched dependency artifacts.
+        fs::remove(fs::path(build_dir) / catalyst::generate::GENERATION_STATE_FILENAME, ec);
     }
 
     catalyst::logger.debug("Fetch subcommand finished successfully.");

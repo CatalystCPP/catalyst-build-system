@@ -128,7 +128,8 @@ void modifyFlags(ryml::ConstNodeRef parent, std::string &flags, std::string_view
             | std::views::filter([&to_remove](const std::string &t) { return !std::ranges::contains(to_remove, t); })
             | std::views::join_with(" "sv) | std::ranges::to<std::string>();
         if (catalyst::logger.explainEnabled() && !component.empty()) {
-            catalyst::logger.explain("Toolchain {} flags removed tokens '{}': '{}' -> '{}'.", component, *val, before_remove, flags);
+            catalyst::logger.explain(
+                "Toolchain {} flags removed tokens '{}': '{}' -> '{}'.", component, *val, before_remove, flags);
         }
     }
 
@@ -140,7 +141,8 @@ void modifyFlags(ryml::ConstNodeRef parent, std::string &flags, std::string_view
         }
         flags += *val;
         if (catalyst::logger.explainEnabled() && !component.empty()) {
-            catalyst::logger.explain("Toolchain {} flags appended '{}': '{}' -> '{}'.", component, *val, before_append, flags);
+            catalyst::logger.explain(
+                "Toolchain {} flags appended '{}': '{}' -> '{}'.", component, *val, before_append, flags);
         }
     }
 }
@@ -205,10 +207,8 @@ parseToolchainImpl(const std::filesystem::path &path, ToolchainDef &tc, std::vec
             extends_path.is_absolute() ? extends_path : canonical_path.parent_path() / extends_path;
 
         if (catalyst::logger.explainEnabled()) {
-            catalyst::logger.explain("Toolchain '{}' extends '{}' (resolved to '{}').",
-                                     canonical_path.string(),
-                                     *val,
-                                     base_path.string());
+            catalyst::logger.explain(
+                "Toolchain '{}' extends '{}' (resolved to '{}').", canonical_path.string(), *val, base_path.string());
         }
 
         auto res = parseToolchainImpl(base_path, tc, visited);
@@ -251,6 +251,7 @@ parseToolchainImpl(const std::filesystem::path &path, ToolchainDef &tc, std::vec
 
     ryml::ConstNodeRef flags = yaml::child(node, "flags");
     set(flags, "include_dir", tc.flags.include_dir);
+    set(flags, "system_include_dir", tc.flags.system_include_dir);
     set(flags, "lib_dir", tc.flags.lib_dir);
     set(flags, "lib", tc.flags.lib);
     set(flags, "rpath", tc.flags.rpath);
@@ -308,6 +309,19 @@ std::string expandTemplate(std::string_view tmpl, const std::unordered_map<std::
     return result;
 }
 
+std::string systemIncludeDirFlag(const ToolchainDef &tc, const std::string &path) {
+    if (!tc.flags.system_include_dir.empty()) {
+        return expandTemplate(tc.flags.system_include_dir, {{"path", path}});
+    }
+    if (tc.flags.include_dir.starts_with("-I")) {
+        return expandTemplate("-isystem " + tc.flags.include_dir.substr(2), {{"path", path}});
+    }
+    if (tc.flags.include_dir.starts_with("/I")) {
+        return expandTemplate("/external:I" + tc.flags.include_dir.substr(2), {{"path", path}});
+    }
+    return expandTemplate(tc.flags.include_dir, {{"path", path}});
+}
+
 Result<ToolchainDef> parseToolchain(const std::filesystem::path &path) {
     ToolchainDef tc;
     std::vector<std::filesystem::path> visited;
@@ -324,9 +338,8 @@ Result<ToolchainDef> resolveToolchain(const std::optional<std::filesystem::path>
         ToolchainDef toolchain;
         finalizeToolchain(toolchain);
         if (catalyst::logger.explainEnabled()) {
-            catalyst::logger.explain(
-                "No manifest.toolchain configured; using built-in default toolchain '{}'.",
-                toolchain.name);
+            catalyst::logger.explain("No manifest.toolchain configured; using built-in default toolchain '{}'.",
+                                     toolchain.name);
         }
         return toolchain;
     }
@@ -343,13 +356,13 @@ Result<ToolchainDef> resolveToolchain(const std::optional<std::filesystem::path>
     }
 
     if (catalyst::logger.explainEnabled()) {
-        catalyst::logger.explain(
-            "Resolved toolchain '{}': cxx='{}', cc='{}', linker='{}', archiver='{}'.",
-            toolchain->name,
-            toolchain->compiler.cxx.executable,
-            toolchain->compiler.c.executable,
-            toolchain->linker.executable.empty() ? toolchain->compiler.cxx.executable : toolchain->linker.executable,
-            toolchain->archiver.executable);
+        catalyst::logger.explain("Resolved toolchain '{}': cxx='{}', cc='{}', linker='{}', archiver='{}'.",
+                                 toolchain->name,
+                                 toolchain->compiler.cxx.executable,
+                                 toolchain->compiler.c.executable,
+                                 toolchain->linker.executable.empty() ? toolchain->compiler.cxx.executable
+                                                                      : toolchain->linker.executable,
+                                 toolchain->archiver.executable);
         catalyst::logger.explain(
             "Toolchain tracking limits: Catalyst tracks command templates and serialized definitions; "
             "binary changes at the same filesystem path without command changes are not tracked.");
@@ -381,6 +394,7 @@ std::string serializeToolchain(const ToolchainDef &toolchain) {
 
     out << "  flags:\n";
     writeScalar(out, 4, "include_dir", toolchain.flags.include_dir);
+    writeScalar(out, 4, "system_include_dir", toolchain.flags.system_include_dir);
     writeScalar(out, 4, "lib_dir", toolchain.flags.lib_dir);
     writeScalar(out, 4, "lib", toolchain.flags.lib);
     writeScalar(out, 4, "rpath", toolchain.flags.rpath);

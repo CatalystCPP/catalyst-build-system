@@ -184,7 +184,7 @@ Cflags: -I${includedir} -DFMT_HEADER_ONLY
 
     auto res = catalyst::generate::findConan(temp_build.string(), dep, tc);
     REQUIRE(res.has_value());
-    REQUIRE(res->inc_path == " -I/usr/include -DFMT_HEADER_ONLY");
+    REQUIRE(res->inc_path == " -isystem /usr/include -DFMT_HEADER_ONLY");
     REQUIRE(res->lib_path == " -L/usr/lib");
     REQUIRE(res->libs == " -lfmt");
 
@@ -505,6 +505,81 @@ TEST_CASE("vcpkgTransitiveClosure resolves and orders dependencies", "[vcpkg]") 
         auto closure = vcpkgTransitiveClosure(db, "not-installed", triplet, all_real);
         REQUIRE(closure.empty());
     }
+}
+
+TEST_CASE("findVcpkg errors on missing install or missing package and uses -isystem", "[vcpkg]") {
+    namespace fs = std::filesystem;
+    const fs::path temp_build = fs::temp_directory_path() / "catalyst_test_find_vcpkg_errors";
+    fs::remove_all(temp_build);
+    fs::create_directories(temp_build);
+
+    catalyst::toolchain::ToolchainDef tc;
+    tc.extensions.library_scan = {".a", ".so"};
+    ryml::Tree dep_tree =
+        catalyst::utils::yaml::parseYaml("name: zlib\nsource: vcpkg\ntriplet: x64-linux\nlinkage: static").value();
+    ryml::ConstNodeRef dep = dep_tree.crootref();
+
+    SECTION("Missing vcpkg_installed directory is an error with fetch hint") {
+        auto res = catalyst::generate::findVcpkg(temp_build.string(), dep, tc);
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().find("catalyst fetch") != std::string::npos);
+    }
+
+    SECTION("Missing required package inside vcpkg_installed is an error") {
+        fs::create_directories(temp_build / "vcpkg_installed" / "vcpkg" / "info");
+        auto res = catalyst::generate::findVcpkg(temp_build.string(), dep, tc);
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().find("zlib") != std::string::npos);
+        CHECK(res.error().find("catalyst fetch") != std::string::npos);
+    }
+
+    SECTION("Installed package uses -isystem include flag and scans real libs") {
+        const fs::path installed = temp_build / "vcpkg_installed";
+        fs::create_directories(installed / "vcpkg" / "info");
+        fs::create_directories(installed / "x64-linux" / "include");
+        fs::create_directories(installed / "x64-linux" / "lib");
+        {
+            std::ofstream status_out(installed / "vcpkg" / "status");
+            status_out << "Package: zlib\nArchitecture: x64-linux\nStatus: install ok installed\n";
+            std::ofstream list_out(installed / "vcpkg" / "info" / "zlib_1.3.1_x64-linux.list");
+            list_out << "x64-linux/include/zlib.h\nx64-linux/lib/libz.a\n";
+            std::ofstream lib_out(installed / "x64-linux" / "lib" / "libz.a");
+            lib_out << "!<arch>\n";
+        }
+
+        auto res = catalyst::generate::findVcpkg(temp_build.string(), dep, tc);
+        REQUIRE(res.has_value());
+        CHECK(res->inc_path.find("-isystem ") != std::string::npos);
+        CHECK(res->inc_path.find("-I") == std::string::npos);
+        CHECK(res->libs == " -lz");
+    }
+
+    fs::remove_all(temp_build);
+}
+
+TEST_CASE("fetchState changes when dependencies or lockfile change", "[fetch]") {
+    namespace fs = std::filesystem;
+    const fs::path temp_dir = fs::temp_directory_path() / "catalyst_test_fetch_state";
+    fs::remove_all(temp_dir);
+    fs::create_directories(temp_dir);
+
+    auto write_manifest = [&](std::string_view deps_yaml) {
+        std::ofstream out(temp_dir / "CATALYST.yaml");
+        out << "common:\n  manifest:\n    name: demo\n    dirs:\n      source: [src]\n      include: []\n"
+            << "      build: build\n"
+            << deps_yaml;
+    };
+
+    write_manifest("");
+    catalyst::utils::yaml::Configuration cfg_empty({"common"}, temp_dir);
+    const std::string state_empty = catalyst::fetch::fetchState(cfg_empty, std::nullopt);
+
+    write_manifest("  dependencies:\n    - name: zlib\n      source: vcpkg\n      triplet: x64-linux\n");
+    catalyst::utils::yaml::Configuration cfg_with_zlib({"common"}, temp_dir);
+    const std::string state_with_zlib = catalyst::fetch::fetchState(cfg_with_zlib, std::nullopt);
+
+    CHECK(state_empty != state_with_zlib);
+    fs::remove_all(temp_dir);
 }
 
 int main(int argc, char *argv[]) {

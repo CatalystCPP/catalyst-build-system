@@ -571,13 +571,24 @@ bool depMissing(const utils::yaml::Configuration &config) {
         return false;
     }
     for (ryml::ConstNodeRef dep : deps.children()) {
-        if (yaml::asString(yaml::child(dep, "source")) != "git") {
-            continue;
-        }
-        std::string dep_name = yaml::asString(yaml::child(dep, "name")).value_or("");
-        if (!fs::exists(build_dir / "catalyst-libs" / dep_name)) {
-            catalyst::logger.warn("Missing dependency: {}", dep_name);
-            return true;
+        const auto source = yaml::asString(yaml::child(dep, "source")).value_or("");
+        const std::string dep_name = yaml::asString(yaml::child(dep, "name")).value_or("");
+        if (source == "git") {
+            if (!fs::exists(build_dir / "catalyst-libs" / dep_name)) {
+                catalyst::logger.warn("Missing git dependency: {}", dep_name);
+                return true;
+            }
+        } else if (source == "vcpkg") {
+            const fs::path vcpkg_status = build_dir / "vcpkg_installed" / "vcpkg" / "status";
+            if (!fs::exists(vcpkg_status)) {
+                catalyst::logger.debug("Missing vcpkg manifest install for dependency: {}", dep_name);
+                return true;
+            }
+        } else if (source == "conan") {
+            if (!fs::is_directory(build_dir / "conan")) {
+                catalyst::logger.debug("Missing conan build directory for dependency: {}", dep_name);
+                return true;
+            }
         }
     }
     return false;
@@ -791,39 +802,27 @@ Result<void> action(const Parse &parse_args) {
 
         // Local dependencies need an incremental build check on every invocation.
         // Fetch first so generation never consumes missing/stale dependency metadata.
-        const auto fetch_sentinel = build_dir / ".catalyst_fetched";
-        auto manifest_newer_than_sentinel = [&]() -> bool {
-            std::error_code ec;
-            if (!fs::exists(fetch_sentinel, ec) || ec)
-                return true;
-            const auto sentinel_time = fs::last_write_time(fetch_sentinel, ec);
-            if (ec)
-                return true;
-            auto is_newer = [&](const fs::path &candidate) {
-                std::error_code cand_ec;
-                return fs::exists(candidate, cand_ec) && !cand_ec
-                       && fs::last_write_time(candidate, cand_ec) > sentinel_time && !cand_ec;
-            };
-            if (is_newer("CATALYST.yaml"))
-                return true;
-            for (const auto &profile : parse_args.profiles) {
-                fs::path profile_path =
-                    (profile == "common") ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile);
-                if (is_newer(profile_path))
-                    return true;
+        const auto fetch_sentinel = build_dir / catalyst::fetch::FETCH_STATE_FILENAME;
+        const std::string current_fetch_state = catalyst::fetch::fetchState(config, parse_args.workspace);
+        bool fetch_state_matches = false;
+        if (fs::exists(fetch_sentinel)) {
+            std::ifstream fetch_state_in{fetch_sentinel, std::ios::binary};
+            if (fetch_state_in) {
+                const std::string stored_fetch_state{std::istreambuf_iterator<char>{fetch_state_in},
+                                                     std::istreambuf_iterator<char>{}};
+                fetch_state_matches = (stored_fetch_state == current_fetch_state);
             }
-            const fs::path lockfile_path =
-                parse_args.workspace ? parse_args.workspace->getRoot() / "catalyst.lock" : fs::path{"catalyst.lock"};
-            return is_newer(lockfile_path);
-        };
-        const bool needs_fetch = !fs::exists(fetch_sentinel) || parse_args.force_refetch || parse_args.force_rebuild
-                                 || depMissing(config) || manifest_newer_than_sentinel();
+        }
+        const bool needs_fetch =
+            !fetch_state_matches || parse_args.force_refetch || parse_args.force_rebuild || depMissing(config);
         if (parse_args.force_refetch) {
             catalyst::logger.explain("Forced refetch requested: removing '{}' and '{}'",
                                      fs::absolute(build_dir / "catalyst-libs").string(),
                                      fs::absolute(fetch_sentinel).string());
             fs::remove_all(build_dir / "catalyst-libs");
             fs::remove(fetch_sentinel);
+        } else if (!fetch_state_matches) {
+            catalyst::logger.explain("Dependency fetch required: fetch state missing or dependencies changed.");
         }
         if (auto res = catalyst::fetch::action({.profiles = parse_args.profiles,
                                                 .workspace = parse_args.workspace,
@@ -834,10 +833,6 @@ Result<void> action(const Parse &parse_args) {
             !res) {
             result = std::unexpected(res.error());
             return;
-        }
-        if (needs_fetch) {
-            fs::create_directories(build_dir);
-            std::ofstream{fetch_sentinel};
         }
 
         auto state = catalyst::generate::generationState(config, parse_args.profiles, parse_args.enabled_features);
