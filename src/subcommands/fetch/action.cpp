@@ -297,18 +297,20 @@ Result<void> fetchLocal(const FetchLocalArgs &fn_args) {
     }
 
     auto res = catalyst::processExec(std::move(args), local_path.string(), env_map);
-    if (catalyst::logger.explainEnabled()) {
-        catalyst::logger.collectExplainChild(
-            child_env, name, res ? std::optional<int>(res.value().get()) : std::nullopt);
-    }
     if (!res) {
+        if (catalyst::logger.explainEnabled()) {
+            catalyst::logger.collectExplainChild(child_env, name, std::nullopt);
+        }
         catalyst::logger.explain("Failed to execute build for local dependency '{}': {}", name, res.error());
         return std::unexpected(res.error());
     }
 
-    if (res.value().get() != 0) {
-        catalyst::logger.explain(
-            "Local dependency '{}' build exited with non-zero status code: {}", name, res.value().get());
+    const int exit_code = res.value().get();
+    if (catalyst::logger.explainEnabled()) {
+        catalyst::logger.collectExplainChild(child_env, name, exit_code);
+    }
+    if (exit_code != 0) {
+        catalyst::logger.explain("Local dependency '{}' build exited with non-zero status code: {}", name, exit_code);
         return std::unexpected(std::format("Failed to build local dependency: {}", name));
     }
     catalyst::logger.explain("Local dependency '{}' build completed successfully.", name);
@@ -363,11 +365,8 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
             // When orchestrated from the workspace root, prerequisite members have already been built in
             // topological order. When building a member directly, incrementally check/build the dependency.
             if (std::getenv("CATALYST_WORKSPACE_MEMBER_BUILD") == nullptr) {
-                std::vector<std::string> profiles_vec =
-                    yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{});
-                if (profiles_vec.empty()) {
-                    profiles_vec = member->profiles.empty() ? std::vector<std::string>{"common"} : member->profiles;
-                }
+                std::vector<std::string> profiles_vec = Workspace::resolveDependencyProfiles(
+                    yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{}), member);
                 auto features = yaml::asStringVector(yaml::child(dep, "using")).value_or(std::vector<std::string>{});
                 if (auto res = fetchLocal({.name = name,
                                            .path = member->path.string(),
@@ -445,27 +444,72 @@ Result<void> fetchDependency(ryml::ConstNodeRef dep,
             return std::unexpected(res.error());
     } else {
         fs::path dep_path = fs::path(build_dir) / "catalyst-libs" / name;
-        if (fs::exists(dep_path)) {
+        std::string version;
+        if (!locked_version.empty())
+            version = locked_version;
+        else if (auto v = yaml::asString(yaml::child(dep, "version")))
+            version = *v;
+        else
+            version = "latest";
+
+        std::string url;
+        if (!locked_url.empty())
+            url = locked_url;
+        else if (auto u = yaml::asString(yaml::child(dep, "url")); source == "git" && u)
+            url = *u;
+        else
+            url = source;
+
+        auto trim_ws = [](std::string s) {
+            while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t'))
+                s.pop_back();
+            return s;
+        };
+
+        auto checkout_matches_request = [&]() -> bool {
+            if (!fs::exists(dep_path / ".git")) {
+                return true;
+            }
+            const std::string desired_ref = !locked_hash.empty() ? locked_hash : version;
+            if (desired_ref.empty() || desired_ref == "latest") {
+                return true;
+            }
+            auto head_res = catalyst::processExecStdout({"git", "-C", dep_path.string(), "rev-parse", "HEAD"});
+            if (!head_res) {
+                return false;
+            }
+            const std::string head_sha = trim_ws(*head_res);
+            for (const std::string &candidate : {desired_ref + "^{commit}",
+                                                 "refs/tags/" + desired_ref + "^{commit}",
+                                                 "refs/remotes/origin/" + desired_ref + "^{commit}"}) {
+                auto target_res =
+                    catalyst::processExecStdout({"git", "-C", dep_path.string(), "rev-parse", "--verify", candidate});
+                if (target_res && trim_ws(*target_res) == head_sha) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        bool needs_clone = !fs::exists(dep_path);
+        if (!needs_clone && !checkout_matches_request()) {
+            catalyst::logger.info("Git dependency '{}' version/ref changed to '{}'; refetching.",
+                                  name,
+                                  !locked_hash.empty() ? locked_hash : version);
+            std::error_code rm_ec;
+            fs::remove_all(dep_path, rm_ec);
+            if (rm_ec) {
+                return std::unexpected(
+                    std::format("Failed to remove stale git checkout '{}': {}", dep_path.string(), rm_ec.message()));
+            }
+            needs_clone = true;
+        }
+
+        if (!needs_clone) {
             catalyst::logger.explain(
                 "Dependency '{}': selected source 'git' (reusing cached checkout at '{}')", name, dep_path.string());
             std::println(std::cout, "Skipping fetch for existing git dependency: {}", name);
         } else {
-            std::string version;
-            if (!locked_version.empty())
-                version = locked_version;
-            else if (auto v = yaml::asString(yaml::child(dep, "version")))
-                version = *v;
-            else
-                version = "latest";
-
-            std::string url;
-            if (!locked_url.empty())
-                url = locked_url;
-            else if (auto u = yaml::asString(yaml::child(dep, "url")); source == "git" && u)
-                url = *u;
-            else
-                url = source;
-
             catalyst::logger.explain(
                 "Dependency '{}': selected source 'git' (cloning from url='{}', ref/version='{}')", name, url, version);
             if (auto res = fetchGit(build_dir, name, url, version, locked_hash); !res)

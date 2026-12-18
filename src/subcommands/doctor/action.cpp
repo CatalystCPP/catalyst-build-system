@@ -12,7 +12,6 @@
 #include <expected>
 #include <filesystem>
 #include <format>
-#include <functional>
 #include <optional>
 #include <print>
 #include <ranges>
@@ -539,47 +538,12 @@ void checkWorkspace(Report &report) {
         }
     }
 
-    enum class VisitState : std::uint8_t { Unvisited, Visiting, Visited };
-    std::unordered_map<std::string, VisitState> states;
-    std::vector<std::string> active_path;
-    bool cycle_found = false;
-    std::function<void(const std::string &)> visit = [&](const std::string &pkg) {
-        if (cycle_found)
-            return;
-        const VisitState state = states[pkg];
-        if (state == VisitState::Visited)
-            return;
-        if (state == VisitState::Visiting) {
-            auto start = std::ranges::find(active_path, pkg);
-            std::string cycle;
-            for (auto it = start; it != active_path.end(); ++it)
-                cycle += (cycle.empty() ? "" : " -> ") + *it;
-            cycle += " -> " + pkg;
-            report.add("workspace.dependencies",
-                       Status::Error,
-                       std::format("Circular workspace dependency detected: {}", cycle),
-                       "Break the dependency cycle between workspace members.");
-            cycle_found = true;
-            return;
-        }
-        states[pkg] = VisitState::Visiting;
-        active_path.push_back(pkg);
-        if (auto it = member_deps.find(pkg); it != member_deps.end()) {
-            for (const auto &dep : it->second) {
-                std::string resolved;
-                if (member_deps.contains(dep))
-                    resolved = dep;
-                else if (auto id_it = member_id_to_name.find(dep); id_it != member_id_to_name.end())
-                    resolved = id_it->second;
-                if (!resolved.empty())
-                    visit(resolved);
-            }
-        }
-        active_path.pop_back();
-        states[pkg] = VisitState::Visited;
-    };
-    for (const auto &[pkg, _] : member_deps)
-        visit(pkg);
+    if (auto cycle = catalyst::Workspace::resolveDependencyOrder(member_deps, member_id_to_name)) {
+        report.add("workspace.dependencies",
+                   Status::Error,
+                   std::format("Circular workspace dependency detected: {}", *cycle),
+                   "Break the dependency cycle between workspace members.");
+    }
 }
 
 void checkConfiguration(Report &report, const yaml::Configuration &config, const Parse &args) {

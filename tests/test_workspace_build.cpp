@@ -26,6 +26,7 @@
 #include "catalyst/subcommands/fetch.hpp"
 #include "catalyst/subcommands/generate.hpp"
 #include "catalyst/subcommands/lock.hpp"
+#include "catalyst/utils/log/log.hpp"
 #include "catalyst/utils/yaml/configuration.hpp"
 #include "catalyst/utils/yaml/ryml_utils.hpp"
 #include "catalyst/workspace.hpp"
@@ -447,6 +448,9 @@ struct RecordedCall {
 
 class RecordingProcessExecutor : public catalyst::IProcessExecutor {
 public:
+    explicit RecordingProcessExecutor(int exit_code = 0) : return_exit_code(exit_code) {
+    }
+
     catalyst::Result<std::future<int>>
     processExec(std::vector<std::string> &&args,
                 std::optional<std::string> working_dir,
@@ -455,7 +459,7 @@ public:
         static_cast<void>(silent);
         std::lock_guard lock{mutex};
         calls.push_back({std::move(args), std::move(working_dir), std::move(environment)});
-        return readyProcess(0);
+        return readyProcess(return_exit_code);
     }
 
     catalyst::Result<std::string>
@@ -474,6 +478,7 @@ public:
     }
 
 private:
+    int return_exit_code{0};
     mutable std::mutex mutex;
     std::vector<RecordedCall> calls;
 };
@@ -892,6 +897,238 @@ TEST_CASE("Doctor validates workspace root, pathless workspace local deps, and m
         auto res = catalyst::doctor::action({.profiles = {"common"}, .json = false, .strict = false});
         REQUIRE_FALSE(res.has_value());
     }
+}
+
+TEST_CASE("Workspace member profiles are resolved consistently by fetch and findLocal",
+          "[workspace][fetch][generate]") {
+    TemporaryWorkspace temp;
+    writeFile(temp.root() / "WORKSPACE.yaml",
+              "mylib:\n"
+              "  path: mylib\n"
+              "  profiles: [common, debug]\n"
+              "app:\n"
+              "  path: app\n"
+              "  profiles: [common]\n");
+    fs::create_directories(temp.root() / "mylib" / "include");
+    writeFile(temp.root() / "mylib" / "CATALYST.yaml",
+              "common:\n"
+              "  manifest:\n"
+              "    name: mylib\n"
+              "    type: STATICLIB\n"
+              "    dirs:\n"
+              "      include: [include]\n"
+              "      build: build\n"
+              "debug:\n"
+              "  manifest:\n"
+              "    name: mylib\n");
+    fs::create_directories(temp.root() / "app");
+    writeFile(temp.root() / "app" / "CATALYST.yaml",
+              "common:\n"
+              "  manifest:\n"
+              "    name: app\n"
+              "    type: BINARY\n"
+              "    dirs:\n"
+              "      build: build\n"
+              "  dependencies:\n"
+              "    - name: mylib\n"
+              "      source: local\n");
+
+    auto ws = catalyst::Workspace::findRoot(temp.root() / "app");
+    REQUIRE(ws.has_value());
+
+    catalyst::DirectoryChangeGuard dg{temp.root() / "app"};
+    EnvVarGuard member_env{"CATALYST_WORKSPACE_MEMBER_BUILD", std::nullopt};
+
+    auto executor = std::make_shared<RecordingProcessExecutor>();
+    ProcessExecutorGuard guard{executor};
+    auto fetch_res = catalyst::fetch::action(
+        {.profiles = {"common"}, .workspace = ws, .local_only = true, .executable_path = "catalyst-test"});
+    REQUIRE(fetch_res.has_value());
+    auto calls = executor->recordedCalls();
+    REQUIRE(calls.size() == 1);
+    CHECK(std::ranges::contains(calls[0].args, "--profiles=common"));
+    CHECK(std::ranges::contains(calls[0].args, "--profiles=debug"));
+
+    auto dep_tree = catalyst::utils::yaml::parseYaml("name: mylib\nsource: local\n", "<dep>");
+    REQUIRE(dep_tree.has_value());
+    catalyst::toolchain::ToolchainDef tc;
+    auto find_res = catalyst::generate::findLocal(dep_tree->crootref(), tc);
+    REQUIRE(find_res.has_value());
+    const std::string expected_dir = (temp.root() / "mylib" / "build" / "common-debug").string();
+    REQUIRE(find_res->lib_dirs.size() == 1);
+    CHECK(find_res->lib_dirs[0] == expected_dir);
+    REQUIRE(find_res->link_inputs.size() == 1);
+    CHECK(find_res->link_inputs[0].find("common-debug") != std::string::npos);
+}
+
+TEST_CASE("fetchLocal handles failing local dependencies and --explain without double future::get",
+          "[fetch][explain]") {
+    TemporaryWorkspace temp;
+    fs::create_directories(temp.root() / "broken_lib");
+    writeFile(temp.root() / "broken_lib" / "catalyst.yaml", "manifest:\n  name: broken_lib\n  type: STATICLIB\n");
+    fs::create_directories(temp.root() / "consumer");
+    writeFile(temp.root() / "consumer" / "catalyst.yaml",
+              "manifest:\n"
+              "  name: consumer\n"
+              "  type: BINARY\n"
+              "  dirs:\n"
+              "    build: build\n"
+              "dependencies:\n"
+              "  - name: broken_lib\n"
+              "    source: local\n"
+              "    path: ../broken_lib\n");
+
+    catalyst::DirectoryChangeGuard dg{temp.root() / "consumer"};
+
+    SECTION("Failing local dependency returns error cleanly") {
+        auto executor = std::make_shared<RecordingProcessExecutor>(1);
+        ProcessExecutorGuard guard{executor};
+        auto res = catalyst::fetch::action({.profiles = {"common"},
+                                            .workspace = std::nullopt,
+                                            .local_only = true,
+                                            .executable_path = "catalyst-test"});
+        REQUIRE_FALSE(res.has_value());
+        CHECK(res.error().find("Failed to build local dependency: broken_lib") != std::string::npos);
+    }
+
+    SECTION("Explain session with local dependency succeeds and fails cleanly") {
+        struct ExplainGuard {
+            ExplainGuard() {
+                catalyst::logger.beginExplainSession("catalyst build --explain");
+            }
+            ~ExplainGuard() {
+                catalyst::logger.endExplainSession(catalyst::ExplainStatus::Success);
+            }
+        } explain_guard;
+
+        {
+            auto executor = std::make_shared<RecordingProcessExecutor>(0);
+            ProcessExecutorGuard guard{executor};
+            auto res = catalyst::fetch::action({.profiles = {"common"},
+                                                .workspace = std::nullopt,
+                                                .local_only = true,
+                                                .executable_path = "catalyst-test"});
+            REQUIRE(res.has_value());
+        }
+        {
+            auto executor = std::make_shared<RecordingProcessExecutor>(2);
+            ProcessExecutorGuard guard{executor};
+            auto res = catalyst::fetch::action({.profiles = {"common"},
+                                                .workspace = std::nullopt,
+                                                .local_only = true,
+                                                .executable_path = "catalyst-test"});
+            REQUIRE_FALSE(res.has_value());
+            CHECK(res.error().find("Failed to build local dependency: broken_lib") != std::string::npos);
+        }
+    }
+}
+
+TEST_CASE("Changing a git dependency version refetches and rebuilds the new tag", "[fetch][git]") {
+    TemporaryWorkspace temp;
+    const fs::path upstream = temp.root() / "upstream";
+    fs::create_directories(upstream);
+
+    auto run_git = [&](std::vector<std::string> args) {
+        auto res = catalyst::processExec(std::move(args), upstream.string());
+        REQUIRE(res.has_value());
+        REQUIRE(res->get() == 0);
+    };
+
+    run_git({"git", "init"});
+    run_git({"git", "config", "user.email", "test@example.com"});
+    run_git({"git", "config", "user.name", "Test"});
+    run_git({"git", "config", "commit.gpgsign", "false"});
+    run_git({"git", "config", "tag.gpgsign", "false"});
+    writeFile(upstream / "catalyst.yaml",
+              "manifest:\n  name: upstream\n  type: INTERFACE\n  dirs:\n    include: []\n    build: build\n");
+    writeFile(upstream / "v1.txt", "one\n");
+    run_git({"git", "add", "."});
+    run_git({"git", "commit", "-m", "v1"});
+    run_git({"git", "tag", "v1"});
+
+    fs::remove(upstream / "v1.txt");
+    writeFile(upstream / "v2.txt", "two\n");
+    run_git({"git", "add", "-A"});
+    run_git({"git", "commit", "-m", "v2"});
+    run_git({"git", "tag", "v2"});
+
+    const fs::path consumer = temp.root() / "consumer";
+    fs::create_directories(consumer);
+    auto write_consumer_manifest = [&](std::string_view version) {
+        writeFile(consumer / "catalyst.yaml",
+                  std::format("manifest:\n"
+                              "  name: consumer\n"
+                              "  type: BINARY\n"
+                              "  dirs:\n"
+                              "    build: build\n"
+                              "dependencies:\n"
+                              "  - name: upstream\n"
+                              "    source: git\n"
+                              "    url: \"{}\"\n"
+                              "    version: {}\n",
+                              upstream.string(),
+                              version));
+    };
+
+    // Pass real git commands through while intercepting recursive `catalyst-test build` invocations.
+    class GitPassthroughExecutor : public catalyst::IProcessExecutor {
+    public:
+        catalyst::Result<std::future<int>>
+        processExec(std::vector<std::string> &&args,
+                    std::optional<std::string> working_dir,
+                    std::optional<std::unordered_map<std::string, std::string>> environment,
+                    bool silent) override {
+            if (!args.empty() && args[0] == "catalyst-test") {
+                std::lock_guard lock{mutex};
+                ++build_invocations;
+                return readyProcess(0);
+            }
+            return real.processExec(std::move(args), std::move(working_dir), std::move(environment), silent);
+        }
+
+        catalyst::Result<std::string>
+        processExecStdout(const std::vector<std::string> &args,
+                          const std::optional<std::string> &working_dir,
+                          const std::optional<std::unordered_map<std::string, std::string>> &environment) override {
+            return real.processExecStdout(args, working_dir, environment);
+        }
+
+        [[nodiscard]] int buildCount() const {
+            std::lock_guard lock{mutex};
+            return build_invocations;
+        }
+
+    private:
+        catalyst::ProcessExecutor real;
+        mutable std::mutex mutex;
+        int build_invocations{0};
+    };
+
+    catalyst::DirectoryChangeGuard dg{consumer};
+    auto executor = std::make_shared<GitPassthroughExecutor>();
+    ProcessExecutorGuard guard{executor};
+
+    const fs::path checkout = consumer / "build" / "common" / "catalyst-libs" / "upstream";
+
+    write_consumer_manifest("v1");
+    REQUIRE(catalyst::fetch::action({.profiles = {"common"},
+                                     .workspace = std::nullopt,
+                                     .local_only = false,
+                                     .executable_path = "catalyst-test"})
+                .has_value());
+    CHECK(fs::exists(checkout / "v1.txt"));
+    CHECK_FALSE(fs::exists(checkout / "v2.txt"));
+    CHECK(executor->buildCount() == 1);
+
+    write_consumer_manifest("v2");
+    REQUIRE(catalyst::fetch::action({.profiles = {"common"},
+                                     .workspace = std::nullopt,
+                                     .local_only = false,
+                                     .executable_path = "catalyst-test"})
+                .has_value());
+    CHECK_FALSE(fs::exists(checkout / "v1.txt"));
+    CHECK(fs::exists(checkout / "v2.txt"));
+    CHECK(executor->buildCount() == 2);
 }
 
 // NOLINTEND(cppcoreguidelines-avoid-do-while, readability-function-cognitive-complexity)

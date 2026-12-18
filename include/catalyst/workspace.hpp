@@ -49,6 +49,18 @@ public:
     // Note: This involves loading configuration of members
     std::optional<WorkspaceMember> findPackage(std::string_view package_name) const;
 
+    /// @brief Resolve effective profiles for a local dependency, falling back to
+    /// the workspace member's configured profiles (if any) and then {"common"}.
+    static std::vector<std::string> resolveDependencyProfiles(const std::vector<std::string> &declared_profiles,
+                                                              const std::optional<WorkspaceMember> &member);
+
+    /// @brief Validate acyclicity and optionally compute dependency-first topological order.
+    /// @return std::nullopt when acyclic, or a formatted cycle path ("a -> b -> a") on cycle.
+    static std::optional<std::string>
+    resolveDependencyOrder(const std::unordered_map<std::string, std::vector<std::string>> &dependencies,
+                           const std::unordered_map<std::string, std::string> &member_id_to_package,
+                           std::vector<std::string> *topological_order = nullptr);
+
 private:
     std::filesystem::path root_path; ///< path containing WORKSPACE.yaml
     /// @brief map of workspace members

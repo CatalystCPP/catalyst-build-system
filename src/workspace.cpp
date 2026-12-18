@@ -1,6 +1,9 @@
 #include "catalyst/workspace.hpp"
 
+#include <algorithm>
+#include <cstdint>
 #include <format>
+#include <functional>
 
 #include "catalyst/utils/log/log.hpp"
 #include "catalyst/utils/yaml/configuration.hpp"
@@ -175,6 +178,74 @@ std::optional<WorkspaceMember> Workspace::findPackage(std::string_view package_n
     }
     if (auto it = members.find(std::string(package_name)); it != members.end()) {
         return it->second;
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> Workspace::resolveDependencyProfiles(const std::vector<std::string> &declared_profiles,
+                                                              const std::optional<WorkspaceMember> &member) {
+    if (!declared_profiles.empty()) {
+        return declared_profiles;
+    }
+    if (member && !member->profiles.empty()) {
+        return member->profiles;
+    }
+    return {"common"};
+}
+
+std::optional<std::string>
+Workspace::resolveDependencyOrder(const std::unordered_map<std::string, std::vector<std::string>> &dependencies,
+                                  const std::unordered_map<std::string, std::string> &member_id_to_package,
+                                  std::vector<std::string> *topological_order) {
+    enum class VisitState : std::uint8_t { Unvisited, Visiting, Visited };
+    std::unordered_map<std::string, VisitState> states;
+    std::vector<std::string> active_path;
+    std::optional<std::string> cycle_error;
+
+    std::function<void(const std::string &)> visit = [&](const std::string &package_name) {
+        if (cycle_error)
+            return;
+        const VisitState state = states[package_name];
+        if (state == VisitState::Visited)
+            return;
+        if (state == VisitState::Visiting) {
+            auto cycle_start = std::ranges::find(active_path, package_name);
+            std::string cycle;
+            for (auto it = cycle_start; it != active_path.end(); ++it)
+                cycle += (cycle.empty() ? "" : " -> ") + *it;
+            cycle += " -> " + package_name;
+            cycle_error = std::move(cycle);
+            return;
+        }
+
+        states[package_name] = VisitState::Visiting;
+        active_path.push_back(package_name);
+        if (auto deps_it = dependencies.find(package_name); deps_it != dependencies.end()) {
+            for (const auto &dependency : deps_it->second) {
+                std::string resolved_dep;
+                if (dependencies.contains(dependency)) {
+                    resolved_dep = dependency;
+                } else if (auto id_it = member_id_to_package.find(dependency); id_it != member_id_to_package.end()) {
+                    resolved_dep = id_it->second;
+                }
+                if (!resolved_dep.empty()) {
+                    visit(resolved_dep);
+                    if (cycle_error)
+                        return;
+                }
+            }
+        }
+        active_path.pop_back();
+        states[package_name] = VisitState::Visited;
+        if (topological_order) {
+            topological_order->push_back(package_name);
+        }
+    };
+
+    for (const auto &[package_name, _] : dependencies) {
+        visit(package_name);
+        if (cycle_error)
+            return cycle_error;
     }
     return std::nullopt;
 }

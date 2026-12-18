@@ -74,8 +74,6 @@ struct WorkspaceBuildGraph {
     std::vector<std::string> build_order;
 };
 
-enum class VisitState : std::uint8_t { Unvisited, Visiting, Visited };
-
 fs::path canonicalOrAbsolute(const fs::path &path) {
     std::error_code ec;
     fs::path canonical = fs::weakly_canonical(path, ec);
@@ -176,44 +174,14 @@ Result<WorkspaceBuildGraph> workspaceBuildGraph(const Workspace &ws, const Parse
         }
     }
 
-    std::unordered_map<std::string, VisitState> states;
-    std::vector<std::string> active_path;
-    std::function<Result<void>(const std::string &)> visit = [&](const std::string &package_name) -> Result<void> {
-        const VisitState state = states[package_name];
-        if (state == VisitState::Visited)
-            return {};
-        if (state == VisitState::Visiting) {
-            auto cycle_start = std::ranges::find(active_path, package_name);
-            std::string cycle;
-            for (auto it = cycle_start; it != active_path.end(); ++it)
-                cycle += (cycle.empty() ? "" : " -> ") + *it;
-            cycle += " -> " + package_name;
-            return std::unexpected("Circular workspace dependency detected: " + cycle);
-        }
-
-        states[package_name] = VisitState::Visiting;
-        active_path.push_back(package_name);
-        for (const auto &dependency : graph.packages.at(package_name).dependencies) {
-            std::string resolved_dep;
-            if (graph.packages.contains(dependency)) {
-                resolved_dep = dependency;
-            } else if (auto it = graph.member_id_to_package.find(dependency); it != graph.member_id_to_package.end()) {
-                resolved_dep = it->second;
-            }
-            if (!resolved_dep.empty()) {
-                if (auto result = visit(resolved_dep); !result)
-                    return result;
-            }
-        }
-        active_path.pop_back();
-        states[package_name] = VisitState::Visited;
-        graph.build_order.push_back(package_name);
-        return {};
-    };
-
-    for (const auto &package : graph.packages) {
-        if (auto result = visit(package.first); !result)
-            return std::unexpected(result.error());
+    std::unordered_map<std::string, std::vector<std::string>> dependency_map;
+    dependency_map.reserve(graph.packages.size());
+    for (const auto &[pkg_name, pkg_info] : graph.packages) {
+        dependency_map.emplace(pkg_name, pkg_info.dependencies);
+    }
+    if (auto cycle =
+            Workspace::resolveDependencyOrder(dependency_map, graph.member_id_to_package, &graph.build_order)) {
+        return std::unexpected("Circular workspace dependency detected: " + *cycle);
     }
 
     catalyst::logger.explain("Workspace topological build order: [{}]", join_vec(graph.build_order, " -> "));
@@ -351,10 +319,8 @@ Result<void> buildWorkspaceMember(const PackageInfo &package, const fs::path &wo
                     continue;
                 const auto &member = graph.packages.at(dependency_name).member;
                 const auto scheduled_profiles = workspaceProfiles(member, args);
-                auto requested_profiles =
-                    yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{});
-                if (requested_profiles.empty())
-                    requested_profiles.emplace_back("common");
+                auto requested_profiles = Workspace::resolveDependencyProfiles(
+                    yaml::asStringVector(yaml::child(dep, "profiles")).value_or(std::vector<std::string>{}), member);
                 yaml::Configuration scheduled(scheduled_profiles, member.path);
                 yaml::Configuration requested(requested_profiles, member.path);
                 auto actual_features = generate::resolveFeatureFlags(scheduled, args.enabled_features);
@@ -738,8 +704,32 @@ Result<void> action(const Parse &parse_args) {
         // Local dependencies need an incremental build check on every invocation.
         // Fetch first so generation never consumes missing/stale dependency metadata.
         const auto fetch_sentinel = build_dir / ".catalyst_fetched";
-        const bool needs_fetch =
-            !fs::exists(fetch_sentinel) || parse_args.force_refetch || parse_args.force_rebuild || depMissing(config);
+        auto manifest_newer_than_sentinel = [&]() -> bool {
+            std::error_code ec;
+            if (!fs::exists(fetch_sentinel, ec) || ec)
+                return true;
+            const auto sentinel_time = fs::last_write_time(fetch_sentinel, ec);
+            if (ec)
+                return true;
+            auto is_newer = [&](const fs::path &candidate) {
+                std::error_code cand_ec;
+                return fs::exists(candidate, cand_ec) && !cand_ec
+                       && fs::last_write_time(candidate, cand_ec) > sentinel_time && !cand_ec;
+            };
+            if (is_newer("CATALYST.yaml"))
+                return true;
+            for (const auto &profile : parse_args.profiles) {
+                fs::path profile_path =
+                    (profile == "common") ? "catalyst.yaml" : std::format("catalyst_{}.yaml", profile);
+                if (is_newer(profile_path))
+                    return true;
+            }
+            const fs::path lockfile_path =
+                parse_args.workspace ? parse_args.workspace->getRoot() / "catalyst.lock" : fs::path{"catalyst.lock"};
+            return is_newer(lockfile_path);
+        };
+        const bool needs_fetch = !fs::exists(fetch_sentinel) || parse_args.force_refetch || parse_args.force_rebuild
+                                 || depMissing(config) || manifest_newer_than_sentinel();
         if (parse_args.force_refetch) {
             catalyst::logger.explain("Forced refetch requested: removing '{}' and '{}'",
                                      fs::absolute(build_dir / "catalyst-libs").string(),
