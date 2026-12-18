@@ -564,3 +564,70 @@ common:
     parsed = json.loads(run_res.stdout)
     assert parsed == {"ok": True}
     assert "conan is not installed" not in (run_res.stdout + run_res.stderr)
+
+
+def test_pty_preserves_ansi_colors_and_captures_clean_jsonl_diagnostics(tmp_path):
+    pty = pytest.importorskip("pty")
+    project_dir = tmp_path / "pty_color"
+    project_dir.mkdir()
+    (project_dir / "src").mkdir()
+    (project_dir / "src" / "main.cpp").write_text("int main() { return undeclared_pty_symbol; }\n")
+    (project_dir / "CATALYST.yaml").write_text(
+        """
+common:
+  meta:
+    generator: cob
+  manifest:
+    name: pty_color
+    type: binary
+    dirs:
+      source: [src]
+      build: build
+"""
+    )
+
+    master_fd, slave_fd = pty.openpty()
+    env = os.environ.copy()
+    env.pop("NO_COLOR", None)
+    env["TERM"] = "xterm-256color"
+    chunks = []
+    try:
+        proc = subprocess.Popen(
+            [str(CATALYST_BIN), "build"],
+            cwd=project_dir,
+            stdin=slave_fd,
+            stdout=slave_fd,
+            stderr=slave_fd,
+            env=env,
+            close_fds=True,
+        )
+        os.close(slave_fd)
+        slave_fd = -1
+        while True:
+            try:
+                data = os.read(master_fd, 4096)
+            except OSError:
+                break
+            if not data:
+                break
+            chunks.append(data)
+        returncode = proc.wait(timeout=30)
+    finally:
+        if slave_fd >= 0:
+            os.close(slave_fd)
+        os.close(master_fd)
+
+    terminal_output = b"".join(chunks).decode("utf-8", errors="replace")
+    assert returncode != 0
+    diag_lines = [line for line in terminal_output.splitlines() if "undeclared_pty_symbol" in line]
+    assert diag_lines, "Expected compiler diagnostic in PTY terminal output"
+    assert any("\x1b[" in line for line in diag_lines), (
+        f"Expected compiler ANSI colors in PTY terminal output, got: {diag_lines!r}"
+    )
+
+    records = [json.loads(line) for line in (project_dir / ".catalyst.log").read_text().splitlines()]
+    diag_records = [r for r in records if "undeclared_pty_symbol" in r.get("message", "")]
+    assert diag_records, f"Compiler diagnostic missing from JSONL log: {records}"
+    assert all("\x1b[" not in r["message"] for r in diag_records), (
+        f"ANSI escapes were not stripped from JSONL diagnostics: {diag_records}"
+    )

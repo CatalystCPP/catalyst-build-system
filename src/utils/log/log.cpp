@@ -279,7 +279,7 @@ std::string formatLocalTimestamp(const std::chrono::system_clock::time_point &no
 }
 
 std::string formatUtcIsoTimestamp(const std::chrono::system_clock::time_point &now) {
-    return std::format("{:%Y-%m-%dT%H:%M:%SZ}", std::chrono::floor<std::chrono::seconds>(now));
+    return std::format("{:%Y-%m-%dT%H:%M:%SZ}", std::chrono::floor<std::chrono::nanoseconds>(now));
 }
 
 bool streamIsStyled(bool use_stderr) {

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -147,4 +148,6 @@ def test_non_tty_disables_ansi_and_jsonl_uses_iso_utc(logger_binary, tmp_path):
     assert records
     for record in records:
         ts = record["timestamp"]
-        assert ts.endswith("Z") and "T" in ts, f"expected ISO-8601 UTC timestamp, got {ts!r}"
+        assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{9}Z", ts), (
+            f"expected nanosecond ISO-8601 UTC timestamp, got {ts!r}"
+        )

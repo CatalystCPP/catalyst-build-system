@@ -1,6 +1,8 @@
 #include "catalyst/process_exec.hpp"
 
 #include <algorithm>
+#include <array>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <expected>
@@ -14,6 +16,13 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
+
+#ifndef _WIN32
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <termios.h>
+#include <unistd.h>
+#endif
 
 #include <reproc++/run.hpp>
 
@@ -243,6 +252,76 @@ ProcessExecutor::processExecCaptured(std::vector<std::string> &&args,
 
     constexpr std::size_t MAX_CAPTURE_BYTES = 256UZ * 1024UZ;
     ProcessOutput captured;
+
+#ifndef _WIN32
+    // Preserve TTY semantics (compiler ANSI colors, terminal width) and strict stdout/stderr ordering
+    // when Catalyst is connected to an interactive terminal.
+    const bool stdout_is_tty = ::isatty(STDOUT_FILENO) != 0;
+    const bool stderr_is_tty = ::isatty(STDERR_FILENO) != 0;
+    if (tee_to_console && (stdout_is_tty || stderr_is_tty)) {
+        const int master_fd = ::posix_openpt(O_RDWR | O_NOCTTY);
+        if (master_fd >= 0) {
+            ::fcntl(master_fd, F_SETFD, FD_CLOEXEC);
+            const char *slave_name =
+                (::grantpt(master_fd) == 0 && ::unlockpt(master_fd) == 0) ? ::ptsname(master_fd) : nullptr;
+            const int slave_fd = (slave_name != nullptr) ? ::open(slave_name, O_RDWR | O_NOCTTY) : -1;
+            if (slave_fd >= 0) {
+                struct winsize ws{};
+                const int ref_tty = stdout_is_tty ? STDOUT_FILENO : STDERR_FILENO;
+                if (::ioctl(ref_tty, TIOCGWINSZ, &ws) == 0) {
+                    ::ioctl(slave_fd, TIOCSWINSZ, &ws);
+                }
+                struct termios term{};
+                if (::tcgetattr(slave_fd, &term) == 0) {
+                    term.c_oflag &= ~static_cast<tcflag_t>(ONLCR);
+                    ::tcsetattr(slave_fd, TCSANOW, &term);
+                }
+
+                options.redirect.out.type = reproc::redirect::handle_;
+                options.redirect.out.handle = slave_fd;
+                options.redirect.err.type = reproc::redirect::handle_;
+                options.redirect.err.handle = slave_fd;
+
+                reproc::process process;
+                std::error_code start_ec = process.start(local_args, options);
+                ::close(slave_fd);
+                if (start_ec) {
+                    ::close(master_fd);
+                    return std::unexpected(start_ec.message());
+                }
+
+                std::array<char, 4096> buffer{};
+                for (;;) {
+                    const ssize_t bytes_read = ::read(master_fd, buffer.data(), buffer.size());
+                    if (bytes_read > 0) {
+                        const auto count = static_cast<std::size_t>(bytes_read);
+                        std::fwrite(buffer.data(), 1, count, stdout);
+                        std::fflush(stdout);
+                        if (captured.stderr_output.size() < MAX_CAPTURE_BYTES) {
+                            const std::size_t remaining = MAX_CAPTURE_BYTES - captured.stderr_output.size();
+                            captured.stderr_output.append(buffer.data(), std::min(count, remaining));
+                        }
+                    } else if (bytes_read == 0) {
+                        break;
+                    } else if (errno != EINTR) {
+                        // On Linux, reading the PTY master returns EIO once all slave descriptors close.
+                        break;
+                    }
+                }
+                ::close(master_fd);
+
+                auto [status, stop_ec] = process.stop(options.stop);
+                if (stop_ec) {
+                    return std::unexpected(stop_ec.message());
+                }
+                captured.exit_code = status;
+                return captured;
+            }
+            ::close(master_fd);
+        }
+    }
+#endif
+
     auto make_sink = [&](std::string &buffer, std::FILE *console_stream) {
         return [&buffer, console_stream, tee_to_console](
                    reproc::stream /*stream*/, const uint8_t *data, std::size_t size) -> std::error_code {

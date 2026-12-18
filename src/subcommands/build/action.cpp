@@ -79,6 +79,44 @@ std::string_view trimTrailingNewlines(std::string_view text) {
     return text;
 }
 
+std::string stripAnsiEscapes(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (std::size_t i = 0; i < text.size();) {
+        if (text[i] == '\x1b' && i + 1 < text.size()) {
+            if (text[i + 1] == '[') {
+                // CSI sequence: ESC [ ... final byte in 0x40..0x7E
+                i += 2;
+                while (i < text.size() && (static_cast<unsigned char>(text[i]) < 0x40
+                                           || static_cast<unsigned char>(text[i]) > 0x7E)) {
+                    ++i;
+                }
+                if (i < text.size())
+                    ++i;
+                continue;
+            }
+            if (text[i + 1] == ']') {
+                // OSC sequence: ESC ] ... (BEL or ST)
+                i += 2;
+                while (i < text.size()) {
+                    if (text[i] == '\x07') {
+                        ++i;
+                        break;
+                    }
+                    if (text[i] == '\x1b' && i + 1 < text.size() && text[i + 1] == '\\') {
+                        i += 2;
+                        break;
+                    }
+                    ++i;
+                }
+                continue;
+            }
+        }
+        out.push_back(text[i++]);
+    }
+    return out;
+}
+
 struct PackageInfo {
     std::string name;
     WorkspaceMember member;
@@ -786,15 +824,15 @@ Result<void> action(const Parse &parse_args) {
             return;
         }
         if (exec_res->exit_code != 0) {
-            const std::string_view stderr_diag = trimTrailingNewlines(exec_res->stderr_output);
-            const std::string_view stdout_diag = trimTrailingNewlines(exec_res->stdout_output);
-            if (!stderr_diag.empty()) {
+            const std::string stderr_clean = stripAnsiEscapes(trimTrailingNewlines(exec_res->stderr_output));
+            const std::string stdout_clean = stripAnsiEscapes(trimTrailingNewlines(exec_res->stdout_output));
+            if (!stderr_clean.empty()) {
                 catalyst::logger.logToFile(LogLevel::ERROR,
-                                           std::format("Build backend '{}' stderr:\n{}", generator, stderr_diag));
+                                           std::format("Build backend '{}' stderr:\n{}", generator, stderr_clean));
             }
-            if (!stdout_diag.empty()) {
+            if (!stdout_clean.empty()) {
                 catalyst::logger.logToFile(LogLevel::ERROR,
-                                           std::format("Build backend '{}' stdout:\n{}", generator, stdout_diag));
+                                           std::format("Build backend '{}' stdout:\n{}", generator, stdout_clean));
             }
             result = std::unexpected(
                 std::format("Build process failed. {} exited with code: {}", generator, exec_res->exit_code));
